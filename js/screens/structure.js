@@ -335,9 +335,12 @@ export async function mount(root) {
         </form>`;
     } else if (mode === 'invite-out' && lastInvite) {
       sub = `<div class="struct-form struct-form--col">
-          <p class="struct-sub">أرسل هذا الرابط إلى <b>${esc(lastInvite.name)}</b> (واتساب مثلاً). يفتحه ويضع كلمة مروره، فيظهر في «${esc(n.name)}» تلقائياً. يُستخدم مرة واحدة، وصالح ٧ أيام.</p>
-          <input class="invite-out__link" dir="ltr" readonly value="${esc(lastInvite.link)}">
-          <div class="row">${navigator.share ? '<button class="btn" type="button" id="inv-share">مشاركة</button>' : ''}<button class="btn btn--ghost" type="button" id="inv-copy">نسخ</button><button class="btn btn--ghost" type="button" data-a="cancel">تم</button></div>
+          <p class="struct-sub"><b>الاسم:</b> ${esc(lastInvite.name)}</p>
+          <p class="struct-sub"><b>مفتاح التفعيل:</b></p>
+          <input class="invite-out__link" id="inv-key" dir="ltr" readonly value="${esc(lastInvite.code)}">
+          <p class="muted">أرسل المفتاح للموظف مع رابط التطبيق. يكتب المفتاح، ثم يختار كلمة سره ويعيد كتابتها، فيفتح التطبيق باسمه. المفتاح صالح ٤٨ ساعة ولمرة واحدة، ولا يفتح الحساب وحده.</p>
+          <div class="row"><button class="btn" type="button" id="inv-copy-key">نسخ المفتاح</button><button class="btn btn--ghost" type="button" id="inv-copy">نسخ الرابط</button>${navigator.share ? '<button class="btn btn--ghost" type="button" id="inv-share">مشاركة</button>' : ''}<button class="btn btn--ghost" type="button" data-a="cancel">تم</button></div>
+          <input class="invite-out__link" dir="ltr" readonly value="${esc(lastInvite.link)}" hidden>
           <p class="status" id="inv-msg" role="status"></p>
         </div>`;
     } else if (mode === 'perms') {
@@ -439,6 +442,11 @@ export async function mount(root) {
       const msg = panel.querySelector('#inv-msg');
       panel.querySelector('#inv-share')?.addEventListener('click', () => {
         navigator.share({ title: 'دعوة إلى المؤسسة', text: `${lastInvite.name}، هذه دعوتك للانضمام:`, url: lastInvite.link }).catch(() => {});
+      });
+      panel.querySelector('#inv-copy-key')?.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(lastInvite.code); msg.textContent = 'نُسخ المفتاح ✓'; } catch {
+          panel.querySelector('#inv-key').select(); msg.textContent = 'حدّد المفتاح وانسخه يدوياً.';
+        }
       });
       panel.querySelector('#inv-copy')?.addEventListener('click', async () => {
         try { await navigator.clipboard.writeText(lastInvite.link); msg.textContent = 'نُسخ الرابط ✓'; } catch {
