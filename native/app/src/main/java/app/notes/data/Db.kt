@@ -258,6 +258,16 @@ class Repo(private val helper: Db) {
         return Msg(id, convId, role, text, time)
     }
 
+    /** رسائل المحادثات الأخرى (الأحدث أولاً)، ليتذكر الذكاء ما دار سابقاً. */
+    fun messagesOutside(convId: Long, limit: Int): List<Msg> {
+        val out = mutableListOf<Msg>()
+        db.rawQuery(
+            "SELECT id, conv_id, role, text, time FROM messages WHERE conv_id != ? ORDER BY id DESC LIMIT ?",
+            arrayOf(convId.toString(), limit.toString()),
+        ).use { c -> while (c.moveToNext()) out += Msg(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3), c.getLong(4)) }
+        return out
+    }
+
     fun messages(convId: Long): List<Msg> {
         val out = mutableListOf<Msg>()
         db.rawQuery("SELECT id, conv_id, role, text, time FROM messages WHERE conv_id = ? ORDER BY id", arrayOf(convId.toString())).use { c ->

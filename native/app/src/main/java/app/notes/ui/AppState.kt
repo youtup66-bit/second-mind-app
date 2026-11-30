@@ -207,7 +207,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                         if (qv0 != null) Semantic.recall(repo.vectors(), all, qv0, limit = 6).ifEmpty { Recall.find(all, text, 6) }
                         else Recall.find(all, text, 6)
                     }
-                    answer(id, text, null, memory0, overview(text, searchK()))
+                    answer(id, text, null, memory0, if (online) mind(text, id) else overview(text, searchK()))
                     return@launch
                 }
                 // أي ذكاء صناعي (على الهاتف أو الإنترنت) يصنّف ويرد؛ الأساسي بالكلمات فقط
@@ -227,7 +227,12 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                 }
                 // عند السؤال يبحث في ملاحظاته؛ الرسائل العادية تكفيها أقرب الملاحظات (memory)
                 val question = text.contains('؟') || text.contains('?')
-                val ov = if (local && question) overview(text, searchK()) else ""
+                // الذكاء على الإنترنت يرى «صورة من عقله» مع كل رسالة؛ الصغير على الهاتف عند السؤال فقط
+                val ov = when {
+                    online -> mind(text, id)
+                    local && question -> overview(text, searchK())
+                    else -> ""
+                }
                 val noteId = io { repo.addNote(text, section.id, id) }
                 if (qv != null) io { repo.saveVector(noteId, qv) }
                 answer(id, text, section, memory, ov)
@@ -331,6 +336,38 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                     val sec = all.firstOrNull { it.id == n.sectionId }?.name ?: ""
                     val line = "- [$sec] (${fmt.format(java.util.Date(n.time))}) ${n.text.replace(Regex("\\s+"), " ").take(per)}\n"
                     if (length + line.length > limit) { append("…ونتائج أخرى لم تُعرض."); break }
+                    append(line)
+                }
+            }
+        }
+    }
+
+    /**
+     * صورة من عقله للذكاء على الإنترنت مع كل رسالة: عدد الملاحظات في كل قسم، وأقرب الملاحظات لكلامه،
+     * وأحدث ملاحظاته، ومقتطفات من محادثاته السابقة (الأحدث، وما يتصل بكلامه)؛ فلا ينسى في محادثة جديدة.
+     */
+    private suspend fun mind(text: String, currentConv: Long): String {
+        val base = overview(text, 15)
+        val recent = io { repo.notes().takeLast(8).asReversed() }
+        val past = io { repo.messagesOutside(currentConv, 400) }
+        val pastAsNotes = past.map { Note(it.id, it.text, 0, it.convId, it.time) }
+        val related = Recall.find(pastAsNotes, text, 6).map { n -> past.first { it.id == n.id } }
+        val pastShown = (related + past.take(8)).distinctBy { it.id }.sortedByDescending { it.id }
+        val fmt = java.text.SimpleDateFormat("d MMM", java.util.Locale("ar"))
+        return buildString {
+            append(base)
+            val fresh = recent.filter { n -> !base.contains(n.text.replace(Regex("\\s+"), " ").take(60)) }
+            if (fresh.isNotEmpty()) {
+                append("\n\nأحدث ملاحظاته:\n")
+                fresh.forEach { append("- (${fmt.format(java.util.Date(it.time))}) ${it.text.replace(Regex("\\s+"), " ").take(300)}\n") }
+            }
+            if (pastShown.isNotEmpty()) {
+                append("\nمقتطفات من محادثاته السابقة معك (استعن بها ليستمر الحديث، ولا تكررها حرفياً):\n")
+                var size = 0
+                for (m in pastShown) {
+                    val line = "- (${fmt.format(java.util.Date(m.time))}) ${if (m.role == "user") "هو" else "أنت"}: ${m.text.replace(Regex("\\s+"), " ").take(220)}\n"
+                    size += line.length
+                    if (size > 4000) break
                     append(line)
                 }
             }
