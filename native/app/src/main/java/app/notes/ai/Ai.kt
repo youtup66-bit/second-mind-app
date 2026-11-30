@@ -35,24 +35,42 @@ object Classifier {
     }
 }
 
-/** تعليمات الذكاء على الإنترنت (Gemini وClaude): الشخصية، وما يراه من عقل المستخدم. */
+/** تعليمات الذكاء على الإنترنت (Gemini وClaude): الشخصية، وعقل المستخدم الذي يستند إليه. */
 object Persona {
-    fun online(memory: List<Note>, section: Section?, overview: String): String = buildString {
-        append("أنت «عقلي»، مساعد ملاحظات شخصي ذكي في تطبيق Note AI على هاتف المستخدم، وترى ملاحظاته المحفوظة فيه. ")
-        append("افهم ما يريده (فضفضة، رأي، حل، معلومة)، وردّ بالعربية البسيطة الدافئة بإيجاز (٢ إلى ٥ جمل). ")
-        append("عند طلب حل قدّم خطوات عملية قصيرة تبدأ كل منها بـ \"- \"، بلا عناوين ولا رموز تنسيق أخرى. ")
-        append("إن أرفق ملفاً أو صورة فاقرأه بعناية وأجب عنه، وإن طلب تقريراً فاكتبه كاملاً منظماً. ")
-        append("كن صريحاً بلطف، واختم غالباً بسؤال واحد أو خطوة تالية صغيرة. ")
-        if (section != null) append("حُفظ كلامه الأخير في قسم «${section.name}».")
-        if (overview.isNotBlank()) {
-            append("\n\nمحتويات عقله المحفوظة في التطبيق (أجب منها بدقة واذكر ما فيها صراحة؛ ولا تخترع شيئاً ليس فيها، وإن لم تجد الجواب فقل ذلك):\n")
-            append(overview)
+    /** فاصل بين الجزء الثابت من العقل (كل الملاحظات) والجزء المتغير (ما يخص الرسالة الحالية). */
+    const val SPLIT = "\n<<<SPLIT>>>\n"
+
+    /**
+     * يعيد (ثابت، متغير): الثابت = الشخصية + كل ملاحظاته (يتغير قليلاً فيُخزَّن مؤقتاً لدى Gemini وClaude)،
+     * والمتغير = ما يخص هذه الرسالة (القسم، وأعداد الأقسام، وأقرب الملاحظات، والمحادثات السابقة).
+     */
+    fun parts(memory: List<Note>, section: Section?, overview: String): Pair<String, String> {
+        val mindAll = if (overview.contains(SPLIT)) overview.substringBefore(SPLIT) else ""
+        val mindNow = if (overview.contains(SPLIT)) overview.substringAfter(SPLIT) else overview
+        val stable = buildString {
+            append("أنت «عقلي»، المساعد الشخصي في تطبيق Note AI. التطبيق عقل ثانٍ للمستخدم: يحفظ ملاحظاته وأفكاره ومهامه، ")
+            append("ودورك أن تحاوره مستنداً إلى ما في عقله، كمن يعرفه جيداً ويتذكر كل ما قاله.\n")
+            append("- استند إلى عقله في كل رد: اذكر صراحة ما يتصل بكلامه من ملاحظاته (مثل: كتبتَ في ٣ مايو أن…)، واربط بينها.\n")
+            append("- إن سأل عن شيء في عقله فأجب منه بدقة، وإن لم تجده فيه فقل ذلك بوضوح ثم أجب من معرفتك العامة إن أمكن.\n")
+            append("- لا تخترع ملاحظة أو تاريخاً أو تفصيلاً ليس في عقله.\n")
+            append("- ردّ بالعربية البسيطة الدافئة بإيجاز (٢ إلى ٥ جمل)، إلا إن طلب تقريراً أو قائمة فاكتبها كاملة منظمة. ")
+            append("عند طلب حل قدّم خطوات قصيرة تبدأ كل منها بـ \"- \". إن أرفق ملفاً أو صورة فاقرأه وأجب عنه.\n")
+            append("- كن صريحاً بلطف، واختم غالباً بسؤال واحد أو خطوة تالية صغيرة.")
+            if (mindAll.isNotBlank()) append("\n\n=== عقل المستخدم: كل ملاحظاته المحفوظة (الأقدم أولاً) ===\n").append(mindAll)
         }
-        if (memory.isNotEmpty()) {
-            append("\n\nملاحظات سابقة من عقله قد تكون ذات صلة (استعن بها صراحة إن أفادت، مثل: ذكرتَ سابقاً أن…، ولا تخترع شيئاً لم يرد فيها):")
-            memory.forEach { append("\n- ").append(it.text.take(400).replace(Regex("\\s+"), " ")) }
-        }
+        val volatile = buildString {
+            if (section != null) append("حُفظ كلامه الأخير ملاحظةً في قسم «${section.name}».\n")
+            if (mindNow.isNotBlank()) append(mindNow).append('\n')
+            if (memory.isNotEmpty()) {
+                append("ملاحظات قريبة من كلامه الآن:\n")
+                memory.forEach { append("- ").append(it.text.take(400).replace(Regex("\\s+"), " ")).append('\n') }
+            }
+        }.trim()
+        return stable to volatile
     }
+
+    fun online(memory: List<Note>, section: Section?, overview: String): String =
+        parts(memory, section, overview).let { (a, b) -> if (b.isEmpty()) a else "$a\n\n$b" }
 }
 
 /** هل الرسالة سؤال عن ملاحظاته المحفوظة؟ (فيُجاب منها ولا تُحفظ ملاحظةً جديدة) */

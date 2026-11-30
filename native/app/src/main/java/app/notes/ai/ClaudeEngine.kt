@@ -21,6 +21,8 @@ import com.anthropic.models.beta.messages.BetaImageBlockParam
 import com.anthropic.models.beta.messages.BetaPlainTextSource
 import com.anthropic.models.beta.messages.BetaRequestDocumentBlock
 import com.anthropic.models.beta.messages.BetaStopReason
+import com.anthropic.models.beta.messages.BetaTextBlockParam
+import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
 import com.anthropic.models.beta.messages.MessageCreateParams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,7 +44,8 @@ class ClaudeEngine(key: String, private val model: String) : AiEngine {
         history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String, attachments: List<Attachment>,
     ): String {
         val turns = history.dropLast(1).takeLast(12).map { it.role to it.text } + ("user" to input)
-        return generate(Persona.online(memory, section, overview), turns, maxTokens = 8000, attachments = attachments)
+        val (stable, volatile) = Persona.parts(memory, section, overview)
+        return generate(volatile, turns, maxTokens = 8000, attachments = attachments, cachedPrefix = stable)
     }
 
     override suspend fun classify(text: String, sections: List<Section>): Section? {
@@ -81,6 +84,7 @@ class ClaudeEngine(key: String, private val model: String) : AiEngine {
     /** طلب واحد إلى Claude. الرسائل تتناوب (مستخدم/Claude) وتبدأ بالمستخدم، والمرفقات مع آخر رسالة. */
     private suspend fun generate(
         system: String, turns: List<Pair<String, String>>, maxTokens: Long, attachments: List<Attachment> = emptyList(),
+        cachedPrefix: String? = null,
     ): String = withContext(Dispatchers.IO) {
         // دمج الرسائل المتتالية من الطرف نفسه، وإسقاط ما يسبق أول رسالة للمستخدم
         val merged = mutableListOf<Pair<String, String>>()
@@ -94,7 +98,17 @@ class ClaudeEngine(key: String, private val model: String) : AiEngine {
         val b = MessageCreateParams.builder()
             .model(model)
             .maxTokens(maxTokens)
-            .system(system)
+        if (cachedPrefix == null) b.system(system)
+        else {
+            // العقل كاملاً في أول التعليمات ومخزَّن مؤقتاً، فلا يُحتسب بالسعر الكامل في كل رسالة
+            b.systemOfBetaTextBlockParams(
+                listOfNotNull(
+                    BetaTextBlockParam.builder().text(cachedPrefix)
+                        .cacheControl(BetaCacheControlEphemeral.builder().build()).build(),
+                    system.takeIf { it.isNotBlank() }?.let { BetaTextBlockParam.builder().text(it).build() },
+                ),
+            )
+        }
         // إن رفض النموذج طلباً بسبب ضوابط السلامة، يعيده الخادم تلقائياً على نموذج بديل مناسب
         if (!model.contains("haiku")) b.addBeta("server-side-fallback-2026-07-01").fallbacksDefault()
 

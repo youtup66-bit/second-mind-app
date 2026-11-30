@@ -26,6 +26,7 @@ import app.notes.ai.LocalEngine
 import app.notes.ai.GeminiEngine
 import app.notes.ai.ClaudeEngine
 import app.notes.ai.Attachment
+import app.notes.ai.Persona
 import app.notes.ai.ModelManager
 import app.notes.ai.Recall
 import app.notes.ai.Embedder
@@ -343,35 +344,55 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     }
 
     /**
-     * صورة من عقله للذكاء على الإنترنت مع كل رسالة: عدد الملاحظات في كل قسم، وأقرب الملاحظات لكلامه،
-     * وأحدث ملاحظاته، ومقتطفات من محادثاته السابقة (الأحدث، وما يتصل بكلامه)؛ فلا ينسى في محادثة جديدة.
+     * عقله كاملاً للذكاء على الإنترنت مع كل رسالة: كل الملاحظات بترتيبها الزمني (جزء ثابت يُخزَّن مؤقتاً)،
+     * ثم ما يخص الرسالة الحالية: أعداد الأقسام، وأقرب الملاحظات لكلامه، ومقتطفات من محادثاته السابقة.
      */
     private suspend fun mind(text: String, currentConv: Long): String {
-        val base = overview(text, 15)
-        val recent = io { repo.notes().takeLast(8).asReversed() }
+        val all = io { repo.sections() }
+        val notes = io { repo.notes() }
+        val fmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("ar"))
+        fun clean(s: String) = s.replace(Regex("\\s+"), " ").trim()
+
+        // الجزء الثابت: كل الملاحظات (الأقدم أولاً، فالجديدة تُضاف في آخره ويبقى ما قبلها مخزَّناً)
+        val lines = notes.map { n ->
+            val sec = all.firstOrNull { it.id == n.sectionId }?.path(all) ?: ""
+            "- [$sec] (${fmt.format(java.util.Date(n.time))}) ${clean(n.text).take(1500)}"
+        }
+        val limit = 300_000
+        var kept = lines
+        var size = lines.sumOf { it.length + 1 }
+        var dropped = 0
+        while (size > limit && kept.isNotEmpty()) { size -= kept.first().length + 1; kept = kept.drop(1); dropped++ }
+        val stable = buildString {
+            if (notes.isEmpty()) append("(لا ملاحظات محفوظة بعد)")
+            if (dropped > 0) append("(…و$dropped ملاحظة أقدم لم تتسع)\n")
+            kept.forEach { append(it).append('\n') }
+        }
+
+        // الجزء المتغير
+        val found = searchNotes(text, 8)
         val past = io { repo.messagesOutside(currentConv, 400) }
-        val pastAsNotes = past.map { Note(it.id, it.text, 0, it.convId, it.time) }
-        val related = Recall.find(pastAsNotes, text, 6).map { n -> past.first { it.id == n.id } }
+        val related = Recall.find(past.map { Note(it.id, it.text, 0, it.convId, it.time) }, text, 6).map { n -> past.first { it.id == n.id } }
         val pastShown = (related + past.take(8)).distinctBy { it.id }.sortedByDescending { it.id }
-        val fmt = java.text.SimpleDateFormat("d MMM", java.util.Locale("ar"))
-        return buildString {
-            append(base)
-            val fresh = recent.filter { n -> !base.contains(n.text.replace(Regex("\\s+"), " ").take(60)) }
-            if (fresh.isNotEmpty()) {
-                append("\n\nأحدث ملاحظاته:\n")
-                fresh.forEach { append("- (${fmt.format(java.util.Date(it.time))}) ${it.text.replace(Regex("\\s+"), " ").take(300)}\n") }
+        val volatile = buildString {
+            append("عدد ملاحظاته: ${notes.size}. الأقسام وعدد ملاحظاتها: ")
+            append(all.joinToString("، ") { "${it.path(all)} (${it.count})" }).append('\n')
+            if (found.isNotEmpty()) {
+                append("أقرب ملاحظاته لكلامه الآن (من بحث في عقله):\n")
+                found.forEach { append("- ${clean(it.text).take(300)}\n") }
             }
             if (pastShown.isNotEmpty()) {
-                append("\nمقتطفات من محادثاته السابقة معك (استعن بها ليستمر الحديث، ولا تكررها حرفياً):\n")
-                var size = 0
+                append("مقتطفات من محادثاته السابقة معك (ليستمر الحديث؛ لا تكررها حرفياً):\n")
+                var n = 0
                 for (m in pastShown) {
-                    val line = "- (${fmt.format(java.util.Date(m.time))}) ${if (m.role == "user") "هو" else "أنت"}: ${m.text.replace(Regex("\\s+"), " ").take(220)}\n"
-                    size += line.length
-                    if (size > 4000) break
+                    val line = "- (${fmt.format(java.util.Date(m.time))}) ${if (m.role == "user") "هو" else "أنت"}: ${clean(m.text).take(220)}\n"
+                    n += line.length
+                    if (n > 4000) break
                     append(line)
                 }
             }
         }
+        return stable + Persona.SPLIT + volatile
     }
 
     /** عدد نتائج البحث بحسب الذكاء: Gemini يتسع لكثير، والنموذج على الهاتف لقليل. */
