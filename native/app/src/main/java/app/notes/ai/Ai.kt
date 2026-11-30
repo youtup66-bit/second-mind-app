@@ -35,6 +35,26 @@ object Classifier {
     }
 }
 
+/** تعليمات الذكاء على الإنترنت (Gemini وClaude): الشخصية، وما يراه من عقل المستخدم. */
+object Persona {
+    fun online(memory: List<Note>, section: Section?, overview: String): String = buildString {
+        append("أنت «عقلي»، مساعد ملاحظات شخصي ذكي في تطبيق Note AI على هاتف المستخدم، وترى ملاحظاته المحفوظة فيه. ")
+        append("افهم ما يريده (فضفضة، رأي، حل، معلومة)، وردّ بالعربية البسيطة الدافئة بإيجاز (٢ إلى ٥ جمل). ")
+        append("عند طلب حل قدّم خطوات عملية قصيرة تبدأ كل منها بـ \"- \"، بلا عناوين ولا رموز تنسيق أخرى. ")
+        append("إن أرفق ملفاً أو صورة فاقرأه بعناية وأجب عنه، وإن طلب تقريراً فاكتبه كاملاً منظماً. ")
+        append("كن صريحاً بلطف، واختم غالباً بسؤال واحد أو خطوة تالية صغيرة. ")
+        if (section != null) append("حُفظ كلامه الأخير في قسم «${section.name}».")
+        if (overview.isNotBlank()) {
+            append("\n\nمحتويات عقله المحفوظة في التطبيق (أجب منها بدقة واذكر ما فيها صراحة؛ ولا تخترع شيئاً ليس فيها، وإن لم تجد الجواب فقل ذلك):\n")
+            append(overview)
+        }
+        if (memory.isNotEmpty()) {
+            append("\n\nملاحظات سابقة من عقله قد تكون ذات صلة (استعن بها صراحة إن أفادت، مثل: ذكرتَ سابقاً أن…، ولا تخترع شيئاً لم يرد فيها):")
+            memory.forEach { append("\n- ").append(it.text.take(400).replace(Regex("\\s+"), " ")) }
+        }
+    }
+}
+
 /** هل الرسالة سؤال عن ملاحظاته المحفوظة؟ (فيُجاب منها ولا تُحفظ ملاحظةً جديدة) */
 object MemoryAsk {
     private val about = Regex("(ملاحظ|كتبت|ذكرت|سجلت|دونت|حفظت|كتبي|كتاب|اقسام|قسم|عقلي|ذاكرت)")
@@ -65,7 +85,13 @@ interface AiEngine {
      * [section] القسم الذي حُفظ فيه كلامه (null إن كان سؤالاً عن ملاحظاته فلم يُحفظ)،
      * و[overview] نظرة على محتويات عقله (أقسامه وملاحظاته) ليجيب منها.
      */
-    suspend fun reply(history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String = ""): String
+    suspend fun reply(
+        history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String = "",
+        attachments: List<Attachment> = emptyList(),
+    ): String
+
+    /** هل يقرأ هذا الذكاء هذا النوع من الملفات؟ */
+    fun canRead(a: Attachment): Boolean = false
 
     /** تصنيف بالذكاء الصناعي؛ null يعني استخدم التصنيف بالكلمات. */
     suspend fun classify(text: String, sections: List<Section>): Section? = null
@@ -84,7 +110,9 @@ interface AiEngine {
 class BasicEngine : AiEngine {
     override val name = "أساسي (بلا نموذج)"
 
-    override suspend fun reply(history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String): String {
+    override suspend fun reply(
+        history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String, attachments: List<Attachment>,
+    ): String {
         // بلا نموذج: يعرض ما في عقله كما هو عند السؤال عنه
         if (section == null) return if (overview.isNotBlank()) "هذا ما في عقلك:\n\n$overview" else "لا ملاحظات بعد."
         val sb = StringBuilder("حفظتها في كتاب ${section.icon} ${section.name}.")

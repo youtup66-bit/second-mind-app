@@ -24,6 +24,8 @@ import app.notes.ai.SuggestedLink
 import app.notes.ai.InstalledModel
 import app.notes.ai.LocalEngine
 import app.notes.ai.GeminiEngine
+import app.notes.ai.ClaudeEngine
+import app.notes.ai.Attachment
 import app.notes.ai.ModelManager
 import app.notes.ai.Recall
 import app.notes.ai.Embedder
@@ -76,7 +78,8 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     init {
         refresh()
         refreshModels()
-        if (models.activePath == GEMINI) useGemini()
+        if (models.activePath == CLAUDE) useClaude()
+        else if (models.activePath == GEMINI) useGemini()
         else installed.firstOrNull { it.file.absolutePath == models.activePath }?.let { useModel(it) }
         initEmbedder()
     }
@@ -127,6 +130,20 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
 
     val usingGemini get() = engine is GeminiEngine
 
+    /** Claude على الإنترنت؛ يحتاج مفتاحاً. */
+    fun useClaude(): Boolean {
+        if (models.claudeKey.isBlank()) return false
+        (engine as? LocalEngine)?.close()
+        engine = runCatching { ClaudeEngine(models.claudeKey, models.claudeModel) }.getOrElse { return false }
+        models.activePath = CLAUDE
+        return true
+    }
+
+    val usingClaude get() = engine is ClaudeEngine
+
+    /** ذكاء على الإنترنت (سياق كبير، ويقرأ الملفات). */
+    private val online get() = engine is GeminiEngine || engine is ClaudeEngine
+
     fun useModel(m: InstalledModel?) {
         (engine as? LocalEngine)?.close()
         engine = if (m == null) BasicEngine() else LocalEngine(models.ctx, m.file, m.label, m.template)
@@ -157,15 +174,18 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         convId = id; messages.clear(); messages.addAll(list)
     }
 
-    fun send(raw: String) {
+    fun send(raw: String, files: List<Attachment> = emptyList()) {
         val text = raw.trim()
-        if (text.isEmpty() || busy) return
+        if ((text.isEmpty() && files.isEmpty()) || busy) return
         busy = true
         scope.launch {
             try {
-                if (convId == 0L) convId = io { repo.newConversation(text.take(40)) }
+                val shown = if (files.isEmpty()) text else (text + "\n📎 " + files.joinToString("، ") { it.name }).trim()
+                if (convId == 0L) convId = io { repo.newConversation(shown.take(40)) }
                 val id = convId
-                messages += io { repo.addMessage(id, "user", text) }
+                messages += io { repo.addMessage(id, "user", shown) }
+                // رسالة بمرفقات: يقرأها الذكاء مباشرة (بلا أوامر ولا بحث)
+                if (files.isNotEmpty()) { answerFiles(id, text, shown, files); return@launch }
                 // أمر للتطبيق؟ يُعرض للموافقة ولا يُحفظ ملاحظة
                 if (engine !is BasicEngine && ActionPlanner.looksLikeCommand(text)) {
                     status = "يفهم طلبك…"
@@ -192,7 +212,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                 }
                 // أي ذكاء صناعي (على الهاتف أو الإنترنت) يصنّف ويرد؛ الأساسي بالكلمات فقط
                 val local = engine !is BasicEngine
-                val where = if (engine is GeminiEngine) "عبر الإنترنت" else "على هاتفك"
+                val where = if (online) "عبر الإنترنت" else "على هاتفك"
                 if (local) status = "يصنّف ملاحظتك $where…"
                 val section = (if (local) runCatching { engine.classify(text, sections) }.getOrNull() else null)
                     ?: Classifier.classify(text, sections)
@@ -221,18 +241,47 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     }
 
     /** رد الذكاء وحفظه في المحادثة. */
-    private suspend fun answer(convId: Long, text: String, section: Section?, memory: List<Note>, overview: String = "") {
+    /** رد على رسالة فيها ملفات: ما يقرؤه الذكاء الحالي يُرسل إليه، وما لا يقرؤه يُذكر بوضوح. */
+    private suspend fun answerFiles(convId: Long, text: String, shown: String, files: List<Attachment>) {
+        val usable = files.filter { engine.canRead(it) }
+        val skipped = files - usable.toSet()
+        // حفظها ملاحظة (مع نص المستندات) إن كان «حفظ» مفعّلاً
+        var section: Section? = null
+        if (saveMode) {
+            val docText = usable.mapNotNull { a -> a.text?.let { "«${a.name}»: ${it.take(1500)}" } }.joinToString("\n")
+            val noteText = if (docText.isEmpty()) shown else "$shown\n$docText"
+            section = (if (engine !is BasicEngine) runCatching { engine.classify(noteText, sections) }.getOrNull() else null)
+                ?: Classifier.classify(noteText, sections)
+            val nid = io { repo.addNote(noteText, section.id, convId) }
+            relateLater(Note(nid, noteText, section.id, convId, System.currentTimeMillis()))
+        }
+        val warning = if (skipped.isEmpty()) "" else
+            "⚠️ ${engine.name} لا يقرأ: " + skipped.joinToString("، ") { "${it.name} (${it.label})" } +
+                ". الصور وملفات PDF يقرؤها Gemini وClaude، والصوت والفيديو يقرؤهما Gemini."
+        if (usable.isEmpty() && text.isBlank()) {
+            messages += io { repo.addMessage(convId, "assistant", warning.ifEmpty { "لم أجد ما أقرؤه." }) }
+            return
+        }
+        status = "يقرأ ${usable.size} ملف…"
+        answer(convId, text.ifBlank { "اقرأ المرفق وأخبرني بما فيه باختصار." }, section, emptyList(), "", usable, prefix = warning)
+    }
+
+    private suspend fun answer(
+        convId: Long, text: String, section: Section?, memory: List<Note>, overview: String = "",
+        files: List<Attachment> = emptyList(), prefix: String = "",
+    ) {
         val local = engine !is BasicEngine
-        val where = if (engine is GeminiEngine) "عبر الإنترنت" else "على هاتفك"
+        val where = if (online) "عبر الإنترنت" else "على هاتفك"
         if (local) status = "يفكر $where…"
         val reply = try {
-            engine.reply(messages.toList(), memory, text, section, overview)
+            engine.reply(messages.toList(), memory, text, section, overview, files)
         } catch (e: Throwable) {
             // إن فشل النموذج (ذاكرة لا تكفي أو ملف تالف) لا تضيع الملاحظة
             BasicEngine().reply(messages.toList(), memory, text, section, overview) +
                 "\n\n⚠️ تعذّر تشغيل النموذج: ${e.message ?: e.javaClass.simpleName}"
         }
-        val tagged = if (local && section != null) "$reply\n\n— حُفظت في ${section.icon} ${section.name}" else reply
+        val body = if (prefix.isEmpty()) reply else "$prefix\n\n$reply"
+        val tagged = if (local && section != null) "$body\n\n— حُفظت في ${section.icon} ${section.name}" else body
         messages += io { repo.addMessage(convId, "assistant", tagged) }
     }
 
@@ -289,7 +338,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     }
 
     /** عدد نتائج البحث بحسب الذكاء: Gemini يتسع لكثير، والنموذج على الهاتف لقليل. */
-    private fun searchK() = if (engine is GeminiEngine || engine is BasicEngine) 25 else 5
+    private fun searchK() = if (online || engine is BasicEngine) 25 else 5
 
     // ================= الحفظ =================
 
@@ -701,7 +750,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
-    companion object { const val GEMINI = "gemini" }
+    companion object { const val GEMINI = "gemini"; const val CLAUDE = "claude" }
 }
 
 /** أمر جاهز للتنفيذ بعد موافقة المستخدم: وصفه بالعربية، وتنفيذه (يعيد نص النتيجة). */

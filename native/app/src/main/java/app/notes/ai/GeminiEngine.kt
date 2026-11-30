@@ -19,24 +19,13 @@ import java.net.URL
 class GeminiEngine(private val key: String, private val model: String) : AiEngine {
     override val name = "Gemini 🌐"
 
-    override suspend fun reply(history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String): String {
-        val sys = buildString {
-            append("أنت «عقلي»، مساعد ملاحظات شخصي ذكي في تطبيق Note AI على هاتف المستخدم، وترى ملاحظاته المحفوظة فيه. ")
-            append("افهم ما يريده (فضفضة، رأي، حل، معلومة)، وردّ بالعربية البسيطة الدافئة بإيجاز (٢ إلى ٥ جمل). ")
-            append("عند طلب حل قدّم خطوات عملية قصيرة تبدأ كل منها بـ \"- \"، بلا عناوين ولا رموز تنسيق أخرى. ")
-            append("كن صريحاً بلطف، واختم غالباً بسؤال واحد أو خطوة تالية صغيرة. ")
-            if (section != null) append("حُفظ كلامه الأخير في قسم «${section.name}».")
-            if (overview.isNotBlank()) {
-                append("\n\nمحتويات عقله المحفوظة في التطبيق (أجب منها بدقة واذكر ما فيها صراحة؛ ولا تخترع شيئاً ليس فيها، وإن لم تجد الجواب فقل ذلك):\n")
-                append(overview)
-            }
-            if (memory.isNotEmpty()) {
-                append("\n\nملاحظات سابقة من عقله قد تكون ذات صلة (استعن بها صراحة إن أفادت، مثل: ذكرتَ سابقاً أن…، ولا تخترع شيئاً لم يرد فيها):")
-                memory.forEach { append("\n- ").append(it.text.take(400).replace(Regex("\\s+"), " ")) }
-            }
-        }
+    override fun canRead(a: Attachment) = a.kind != Attachment.Kind.OTHER
+
+    override suspend fun reply(
+        history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String, attachments: List<Attachment>,
+    ): String {
         val turns = history.dropLast(1).takeLast(12).map { it.role to it.text } + ("user" to input)
-        return generate(sys, turns, temperature = 0.8, maxTokens = 2048)
+        return generate(Persona.online(memory, section, overview), turns, temperature = 0.8, maxTokens = 4096, attachments = attachments)
     }
 
     override suspend fun classify(text: String, sections: List<Section>): Section? {
@@ -78,15 +67,23 @@ class GeminiEngine(private val key: String, private val model: String) : AiEngin
 
     private suspend fun generate(
         system: String, turns: List<Pair<String, String>>, temperature: Double, maxTokens: Int, json: Boolean = false,
+        attachments: List<Attachment> = emptyList(),
     ): String =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                 .put("contents", JSONArray().apply {
-                    turns.forEach { (role, text) ->
-                        put(JSONObject()
-                            .put("role", if (role == "user") "user" else "model")
-                            .put("parts", JSONArray().put(JSONObject().put("text", text))))
+                    turns.forEachIndexed { i, (role, text) ->
+                        val parts = JSONArray()
+                        // المرفقات مع آخر رسالة: الصور وPDF والصوت كما هي، والمستندات نصاً
+                        if (i == turns.lastIndex) attachments.forEach { a ->
+                            if (a.text != null) parts.put(JSONObject().put("text", "محتوى الملف «${a.name}»:\n${a.text}"))
+                            else parts.put(JSONObject().put("inline_data", JSONObject()
+                                .put("mime_type", a.mime)
+                                .put("data", android.util.Base64.encodeToString(a.bytes, android.util.Base64.NO_WRAP))))
+                        }
+                        parts.put(JSONObject().put("text", text.ifBlank { "اقرأ المرفق." }))
+                        put(JSONObject().put("role", if (role == "user") "user" else "model").put("parts", parts))
                     }
                 })
                 .put("generationConfig", JSONObject().put("temperature", temperature).put("maxOutputTokens", maxTokens).apply {
@@ -96,7 +93,7 @@ class GeminiEngine(private val key: String, private val model: String) : AiEngin
             val conn = (URL("$API/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
-                readTimeout = 60_000
+                readTimeout = 120_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("x-goog-api-key", key)

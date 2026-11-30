@@ -62,7 +62,16 @@ class ModelManager(val ctx: Context) {
         get() = prefs.getString("gemini_model", GeminiEngine.MODEL_FLASH) ?: GeminiEngine.MODEL_FLASH
         set(v) = prefs.edit().putString("gemini_model", v).apply()
 
-    /** مسار النموذج المختار، أو "gemini"، أو فارغ للمحرك الأساسي. */
+    /** مفتاح Claude: يُحفظ على الهاتف فقط ويُرسل إلى Anthropic وحدها. */
+    var claudeKey: String
+        get() = prefs.getString("claude_key", "") ?: ""
+        set(v) = prefs.edit().putString("claude_key", v.trim()).apply()
+
+    var claudeModel: String
+        get() = prefs.getString("claude_model", ClaudeEngine.DEFAULT_MODEL) ?: ClaudeEngine.DEFAULT_MODEL
+        set(v) = prefs.edit().putString("claude_model", v).apply()
+
+    /** مسار النموذج المختار، أو "gemini" أو "claude"، أو فارغ للمحرك الأساسي. */
     var activePath: String
         get() = prefs.getString("active", "") ?: ""
         set(v) = prefs.edit().putString("active", v).apply()

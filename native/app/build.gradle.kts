@@ -43,6 +43,16 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // ملفات تعريف مكررة في مكتبات Java (Jackson وOkHttp وغيرها)
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST", "META-INF/LICENSE*", "META-INF/NOTICE*",
+                "META-INF/*.md", "META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/versions/*/module-info.class", "module-info.class",
+            )
+        }
+    }
 }
 
 dependencies {
@@ -60,6 +70,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     // تشغيل النماذج اللغوية على الهاتف
     implementation("com.google.mediapipe:tasks-genai:0.10.24")
+    // Claude عبر مكتبة Anthropic الرسمية
+    implementation("com.anthropic:anthropic-java:3.3.0")
     // نموذج الفهم بالمعنى (بصمات المعنى) على الهاتف
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

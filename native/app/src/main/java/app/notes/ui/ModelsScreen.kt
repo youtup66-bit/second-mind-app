@@ -126,6 +126,8 @@ fun ModelsScreen(state: AppState) {
     val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> restoreUri = uri }
 
     var gModel by remember { mutableStateOf(mm.geminiModel) }
+    var cKey by remember { mutableStateOf(mm.claudeKey) }
+    var cModel by remember { mutableStateOf(mm.claudeModel) }
     val ctx = LocalContext.current
     val update = remember { UpdateUi(Updater(ctx.applicationContext), scope) }
 
@@ -204,6 +206,56 @@ fun ModelsScreen(state: AppState) {
                 },
             )
         }
+        if (open["ai"] == true) item {
+            Choice(
+                title = "Claude 🌐", sub = if (cKey.isBlank()) "من Anthropic — أدخل المفتاح في «إعداد Claude»" else "ذكاء Anthropic على الإنترنت، يقرأ الصور وPDF والمستندات",
+                selected = state.usingClaude,
+                onClick = {
+                    if (!state.useClaude()) { message = "أدخل مفتاح Claude أولاً."; open["claude"] = true }
+                },
+            )
+        }
+        if (open["ai"] == true) item { SubTitle("إعداد Claude", open["claude"] == true) { open["claude"] = open["claude"] != true } }
+        if (open["ai"] == true && open["claude"] == true) item {
+            Card {
+                Text("مفتاح Claude", color = TextMain)
+                Text(
+                    "من console.anthropic.com (حساب Anthropic، والاستخدام مدفوع حسب الاستهلاك). يُحفظ على هاتفك فقط ويُرسل إلى Anthropic وحدها.",
+                    color = TextDim, fontSize = 13.sp,
+                )
+                OutlinedTextField(
+                    cKey, { cKey = it; mm.claudeKey = it; if (state.usingClaude) state.useClaude() }, singleLine = true,
+                    placeholder = { Text("sk-ant-…", color = TextDim) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.anthropic.com/settings/keys")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }) { Text("صفحة المفاتيح ↗") }
+
+                Spacer(Modifier.height(8.dp))
+                Text("النموذج", color = TextMain)
+                app.notes.ai.ClaudeEngine.MODELS.forEach { (id, label) ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable { cModel = id; mm.claudeModel = id; if (state.usingClaude) state.useClaude() }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (cModel == id) "◉" else "○", color = if (cModel == id) Accent else TextDim)
+                        Spacer(Modifier.size(10.dp))
+                        Text(label, color = TextMain, fontSize = 14.sp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "🔒 الخصوصية: مع Claude تُرسل إلى Anthropic رسائل المحادثة الأخيرة، وأقرب ملاحظاتك صلة بكلامك، والملفات التي ترفقها، وما تطلب تصنيفه أو تلخيصه.",
+                    color = TextDim, fontSize = 12.sp,
+                )
+            }
+        }
+
         if (open["ai"] == true) item { SubTitle("إعداد Gemini", open["gemini"] == true) { open["gemini"] = open["gemini"] != true } }
         if (open["ai"] == true && open["gemini"] == true) item {
             Card {

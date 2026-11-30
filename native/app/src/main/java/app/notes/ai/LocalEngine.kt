@@ -36,10 +36,19 @@ class LocalEngine(
     override suspend fun relate(note: Note, candidates: List<Note>): List<Relation> =
         RelatePrompt.parse(generate(RelatePrompt.SYSTEM, RelatePrompt.user(note, candidates)), note, candidates)
 
-    override suspend fun reply(history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String): String =
+    /** النموذج الصغير على الهاتف يقرأ نصوص المستندات فقط (لا صور ولا PDF). */
+    override fun canRead(a: Attachment) = a.kind == Attachment.Kind.TEXT
+
+    override suspend fun reply(
+        history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String, attachments: List<Attachment>,
+    ): String =
         lock.withLock {
             withContext(Dispatchers.Default) {
-                val raw = model().generateResponse(buildPrompt(history, memory, input, section, overview))
+                // ذاكرته صغيرة: جزء من نص المستند فقط
+                val docs = attachments.filter { it.text != null }
+                    .joinToString("\n") { "محتوى «${it.name}»: ${it.text!!.take(900)}" }
+                val full = if (docs.isEmpty()) input else "$docs\n\n$input"
+                val raw = model().generateResponse(buildPrompt(history, memory, full, section, overview))
                 clean(raw).ifBlank { "…" }
             }
         }

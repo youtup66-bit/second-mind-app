@@ -40,13 +40,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import app.notes.ai.Attachment
 import app.notes.data.Msg
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import app.notes.data.Pdf
 import app.notes.data.ReportBlock
 
 @Composable
 fun ChatScreen(state: AppState, onModels: () -> Unit) {
     var input by remember { mutableStateOf("") }
+    // الملفات المرفقة بالرسالة التالية
+    val files = remember { mutableStateListOf<Attachment>() }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach { uri ->
+            scope.launch {
+                try { files += withContext(Dispatchers.IO) { Attachment.load(ctx.applicationContext, uri) } }
+                catch (e: Throwable) { Toast.makeText(ctx, e.message ?: "تعذّر قراءة الملف", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
     // وضع تعديل آخر رسالة
     var editing by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
@@ -120,6 +144,26 @@ fun ChatScreen(state: AppState, onModels: () -> Unit) {
             Text("✕", color = TextDim, fontSize = 18.sp, modifier = Modifier.clip(CircleShape).clickable { editing = false; input = "" }.padding(6.dp))
         }
 
+        // الملفات المرفقة: تُحذف بالضغط على ✕
+        if (files.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            files.toList().forEach { a ->
+                val ok = state.engine.canRead(a)
+                Row(
+                    Modifier.clip(RoundedCornerShape(12.dp)).background(Panel2).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "📎 ${a.name.take(22)} · ${a.label}" + if (ok) "" else " ⚠️",
+                        color = if (ok) TextMain else TextDim, fontSize = 12.sp,
+                    )
+                    Text("✕", color = TextDim, fontSize = 14.sp, modifier = Modifier.clip(CircleShape).clickable { files.remove(a) }.padding(6.dp))
+                }
+            }
+        }
+
         // صندوق الكتابة
         Row(
             Modifier.fillMaxWidth().padding(12.dp)
@@ -136,6 +180,11 @@ fun ChatScreen(state: AppState, onModels: () -> Unit) {
                     .clickable { state.toggleSaveMode() }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )
+            // إرفاق ملفات: صور، PDF، Word، Excel، PowerPoint، نصوص، صوت
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).clickable { picker.launch(arrayOf("*/*")) },
+                contentAlignment = Alignment.Center,
+            ) { Text("📎", fontSize = 18.sp) }
             TextField(
                 value = input,
                 onValueChange = { input = it },
@@ -151,13 +200,13 @@ fun ChatScreen(state: AppState, onModels: () -> Unit) {
                     unfocusedTextColor = TextMain,
                 ),
             )
-            val canSend = input.isNotBlank() && !state.busy
+            val canSend = (input.isNotBlank() || files.isNotEmpty()) && !state.busy
             Box(
                 Modifier.size(42.dp).clip(CircleShape)
                     .background(if (canSend) Brush.linearGradient(listOf(Accent, Accent2)) else Brush.linearGradient(listOf(Panel2, Panel2)))
                     .clickable(enabled = canSend) {
-                        if (editing) state.editLast(input) else state.send(input)
-                        input = ""; editing = false
+                        if (editing) state.editLast(input) else state.send(input, files.toList())
+                        input = ""; editing = false; files.clear()
                     },
                 contentAlignment = Alignment.Center,
             ) { Text("↑", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
