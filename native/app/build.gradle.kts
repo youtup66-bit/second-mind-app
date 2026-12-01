@@ -72,6 +72,8 @@ dependencies {
     implementation("com.google.mediapipe:tasks-genai:0.10.24")
     // Claude عبر مكتبة Anthropic الرسمية
     implementation("com.anthropic:anthropic-java:3.3.0")
+
+    testImplementation("junit:junit:4.13.2")
     // نموذج الفهم بالمعنى (بصمات المعنى) على الهاتف
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

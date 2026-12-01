@@ -42,6 +42,10 @@ jobs:
             echo "APK_KEYSTORE_PATH=$RUNNER_TEMP/aqli.jks" >> "$GITHUB_ENV"
           fi
 
+      - name: اختبارات العقل الشامل
+        working-directory: native
+        run: gradle :app:testReleaseUnitTest --no-daemon
+
       - name: بناء APK
         working-directory: native
         env:

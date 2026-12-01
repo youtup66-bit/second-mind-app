@@ -1,0 +1,127 @@
+package app.notes.brain
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** اختبارات العقل الشامل: البحث الهجين، والزمن، والروابط، وبناء السياق، وتسجيل الوحدات الجديدة. */
+class BrainTest {
+    private val day = 86_400_000L
+    private val now = 1_800_000_000_000L
+    private val fmt: (Long) -> String = { "t$it" }
+
+    private fun note(id: Int, text: String, ageDays: Double = 3.0, links: Set<String> = emptySet()) =
+        KItem("note:$id", KType.NOTE, "مهام", text, now - (ageDays * day).toLong(), links)
+
+    private fun chat(id: Int, text: String, ageDays: Double, conv: Int = id) =
+        KItem("msg:$id", KType.CHAT, "محادثة $conv", text, now - (ageDays * day).toLong(), setOf("conv:$conv"))
+
+    /** سيناريو ١: ملاحظة محفوظة، ثم سؤال عنها بكلمات مختلفة الصيغة في محادثة جديدة. */
+    @Test fun findsNoteFromNewConversation() {
+        val items = listOf(
+            note(1, "اشتريت ٦ كاميرات للطابق الأرضي من نوع 2.8"),
+            note(2, "موعد طبيب الأسنان يوم الأحد"),
+            note(3, "فكرة تطبيق لتنظيم المكتبة"),
+        )
+        val r = Retriever(items).search("كم كاميرا في الطابق الارضي؟", now)
+        assertEquals("note:1", r.first().item.key)
+    }
+
+    /** الصيغ العربية: «الكاميرات» و«كاميرا» و«للطابق» تتطابق. */
+    @Test fun arabicStemsMatch() {
+        assertEquals(Tokens.of("الكاميرات"), Tokens.of("كاميرا"))
+        assertEquals(Tokens.of("للطابق"), Tokens.of("الطابق"))
+    }
+
+    /** سيناريو ٣: «ماذا ناقشنا أمس؟» يجد محادثة الأمس لا غيرها. */
+    @Test fun yesterdayConversation() {
+        val items = listOf(
+            chat(1, "هو: لنضع خطة لتسويق المشروع\nأنت: نبدأ بقائمة العملاء", ageDays = 1.0),
+            chat(2, "هو: أريد خطة للسفر\nأنت: حدد الميزانية أولاً", ageDays = 6.0),
+        )
+        val r = Retriever(items).search("ماذا ناقشنا أمس؟", now)
+        assertEquals("msg:1", r.first().item.key)
+        assertFalse(r.any { it.item.key == "msg:2" && it.score >= r.first().score })
+    }
+
+    /** سيناريو ٤: سؤال يحتاج ملاحظات ومحادثات معاً. */
+    @Test fun combinesNotesAndConversations() {
+        val items = listOf(
+            note(1, "نظام الكاميرات: ٦ في الأرضي و٤ في الأول"),
+            chat(2, "هو: أي جهاز تسجيل يناسب نظام الكاميرات؟\nأنت: جهاز NVR بـ ١٦ قناة", ageDays = 10.0),
+            note(3, "وصفة الكعك"),
+        )
+        val types = Retriever(items).search("ما تفاصيل نظام الكاميرات؟", now).map { it.item.type }.toSet()
+        assertTrue(KType.NOTE in types && KType.CHAT in types)
+    }
+
+    /** سيناريو ٥: تتبّع الروابط يجلب ما يتصل بالنتيجة ولو لم يشاركها الكلمات. */
+    @Test fun followsRelationships() {
+        val items = listOf(
+            note(1, "مشروع المستشفى: التسليم في مارس", links = setOf("note:2")),
+            note(2, "طلب عرض سعر من المورد", links = setOf("note:1")),
+            note(3, "قائمة التسوق"),
+        )
+        val keys = Retriever(items).search("مشروع المستشفى", now).map { it.item.key }
+        assertTrue("note:2" in keys)
+        assertFalse("note:3" in keys)
+    }
+
+    /** سيناريو ٧: المعلومة الأحدث تتقدم عند التساوي. */
+    @Test fun latestVersionFirst() {
+        val items = listOf(
+            note(1, "سعر الكاميرا ٢٠٠ دولار", ageDays = 40.0),
+            note(2, "سعر الكاميرا ٢٥٠ دولار", ageDays = 1.0),
+        )
+        assertEquals("note:2", Retriever(items).search("سعر الكاميرا", now).first().item.key)
+    }
+
+    /** بصمات المعنى: كلمات مختلفة ومعنى قريب. */
+    @Test fun semanticMatch() {
+        val items = listOf(note(1, "سيارتي تعطلت في الطريق"), note(2, "موعد الاجتماع"))
+        val vec = mapOf("note:1" to floatArrayOf(1f, 0f), "note:2" to floatArrayOf(0f, 1f))
+        val r = Retriever(items) { vec[it.key] }.search("مشاكل المركبة", now, queryVector = floatArrayOf(0.9f, 0.1f))
+        assertEquals("note:1", r.first().item.key)
+    }
+
+    /** عقل صغير: يُعطى كله للذكاء. */
+    @Test fun smallBrainGivesEverything() {
+        val items = listOf(note(1, "أولى"), chat(2, "هو: ثانية", 1.0), KItem("file:1", KType.FILE, "a.pdf", "محتوى الملف", now))
+        val c = ContextBuilder.build(items, emptyList(), budget = 10_000, fmt)
+        assertTrue(c.all)
+        listOf("أولى", "ثانية", "محتوى الملف").forEach { assertTrue(c.stable.contains(it)) }
+    }
+
+    /** عقل كبير: لا يُحمَّل كله، بل الأكثر صلة ضمن الحد. */
+    @Test fun largeBrainUsesRetrievalWithinBudget() {
+        val items = (1..800).map { note(it, "ملاحظة عادية رقم $it " + "نص ".repeat(40), ageDays = it.toDouble()) } +
+            note(9999, "رمز البوابة السري هو ٤٤٧١", ageDays = 300.0)
+        val results = Retriever(items).search("ما رمز البوابة؟", now)
+        val c = ContextBuilder.build(items, results, budget = 5_000, fmt)
+        assertFalse(c.all)
+        assertTrue(c.volatile.contains("٤٤٧١"))
+        assertTrue(c.volatile.length <= 5_000 + 500)
+    }
+
+    /** سيناريو ١٠: وحدة جديدة تُسجَّل فيبحث فيها الذكاء، وموصل يفشل لا يوقف الباقي. */
+    @Test fun newModuleIsSearchable() = runBlocking {
+        val reg = BrainRegistry()
+        reg.register(object : DataConnector {
+            override val name = "notes"
+            override suspend fun load() = listOf(note(1, "ملاحظة عن الحديقة"))
+        })
+        reg.register(object : DataConnector {
+            override val name = "projects"
+            override suspend fun load() = listOf(KItem("project:1", KType.OTHER, "مشروع البيت", "تجديد المطبخ قبل الصيف", now))
+        })
+        reg.register(object : DataConnector {
+            override val name = "broken"
+            override suspend fun load(): List<KItem> = error("فشل")
+        })
+        val items = reg.loadAll()
+        assertEquals(2, items.size)
+        assertEquals("project:1", Retriever(items).search("متى تجديد المطبخ؟", now).first().item.key)
+    }
+}

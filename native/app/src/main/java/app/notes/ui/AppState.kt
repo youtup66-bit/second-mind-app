@@ -27,6 +27,15 @@ import app.notes.ai.GeminiEngine
 import app.notes.ai.ClaudeEngine
 import app.notes.ai.Attachment
 import app.notes.ai.Persona
+import app.notes.brain.BrainRegistry
+import app.notes.brain.ChatConnector
+import app.notes.brain.ContextBuilder
+import app.notes.brain.FilesConnector
+import app.notes.brain.KType
+import app.notes.brain.NotesConnector
+import app.notes.brain.PrefsConnector
+import app.notes.brain.Retriever
+import app.notes.brain.SummariesConnector
 import app.notes.ai.ModelManager
 import app.notes.ai.Recall
 import app.notes.ai.Embedder
@@ -380,85 +389,43 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         }
     }
 
+    // ================= العقل الشامل =================
+
+    /** كل وحدات التطبيق مسجّلة هنا؛ الوحدات القادمة (مشاريع، مهام…) تُسجَّل بموصل جديد فقط. */
+    private val brain = BrainRegistry().apply {
+        register(NotesConnector(repo))
+        register(ChatConnector(repo))
+        register(FilesConnector(repo))
+        register(SummariesConnector(repo))
+        register(PrefsConnector { describeApp() })
+    }
+
+    /** حال التطبيق كما يراه الذكاء. */
+    private fun describeApp(): String = buildString {
+        append("يرد عليه الآن: ${engine.name}. ")
+        append("حفظ رسائله ملاحظاتٍ: ${if (saveMode) "مفعّل" else "متوقف"}. ")
+        append("نموذج الفهم بالمعنى: ${if (embedReady) "مثبّت" else "غير مثبّت"}. ")
+        append("عدد المحادثات: ${conversations.size}. عدد الأقسام: ${sections.size}. ")
+        append("النماذج على الهاتف: ${installed.joinToString("، ") { it.label }.ifEmpty { "لا شيء" }}.")
+    }
+
     /**
-     * عقله كاملاً للذكاء على الإنترنت مع كل رسالة: كل الملاحظات بترتيبها الزمني (جزء ثابت يُخزَّن مؤقتاً)،
-     * ثم ما يخص الرسالة الحالية: أعداد الأقسام، وأقرب الملاحظات لكلامه، ومقتطفات من محادثاته السابقة.
+     * ما يُعطى للذكاء على الإنترنت من العقل الشامل: بحث هجين في كل بيانات التطبيق (كلمات + معنى + زمن + روابط).
+     * إن اتسعت كل البيانات للحد أُعطيت كلها (جزء ثابت يُخزَّن مؤقتاً)، وإلا الأكثر صلة والأحدث.
+     * المحادثة الحالية لا تُكرَّر هنا لأنها تُرسل كاملة في سجل الحوار.
      */
     private suspend fun mind(text: String, currentConv: Long): String {
-        val all = io { repo.sections() }
-        val notes = io { repo.notes() }
+        val items = io { brain.loadAll() }.filter { !(it.type == KType.CHAT && "conv:$currentConv" in it.links) }
+        val vectors = io { repo.vectors() }
+        val e = embedder
+        val qv = if (e != null) runCatching { withContext(Dispatchers.Default) { e.embed(text) } }.getOrNull() else null
         val fmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("ar"))
-        fun clean(s: String) = s.replace(Regex("\\s+"), " ").trim()
-
-        // الجزء الثابت: كل الملاحظات (الأقدم أولاً، فالجديدة تُضاف في آخره ويبقى ما قبلها مخزَّناً)
-        val lines = notes.map { n ->
-            val sec = all.firstOrNull { it.id == n.sectionId }?.path(all) ?: ""
-            "- [$sec] (${fmt.format(java.util.Date(n.time))}) ${clean(n.text).take(1500)}"
+        val ctx = withContext(Dispatchers.Default) {
+            val results = Retriever(items) { it.key.takeIf { k -> k.startsWith("note:") }?.removePrefix("note:")?.toLongOrNull()?.let { id -> vectors[id] } }
+                .search(text, System.currentTimeMillis(), limit = 25, queryVector = qv)
+            ContextBuilder.build(items, results, budget = BRAIN_BUDGET) { fmt.format(java.util.Date(it)) }
         }
-        val limit = 300_000
-        var kept = lines
-        var size = lines.sumOf { it.length + 1 }
-        var dropped = 0
-        while (size > limit && kept.isNotEmpty()) { size -= kept.first().length + 1; kept = kept.drop(1); dropped++ }
-        val files = io { repo.files() }
-        val rel = io { repo.relations() }
-        val byId = notes.associateBy { it.id }
-        val stable = buildString {
-            if (notes.isEmpty()) append("(لا ملاحظات محفوظة بعد)")
-            if (dropped > 0) append("(…و$dropped ملاحظة أقدم لم تتسع)\n")
-            kept.forEach { append(it).append('\n') }
-
-            // الملفات التي أرفقها ومحتواها المستخرج
-            if (files.isNotEmpty()) {
-                append("\n=== ملفاته المرفقة ومحتواها (الأقدم أولاً) ===\n")
-                files.forEach { f ->
-                    append("--- «${f.name}» (${fmt.format(java.util.Date(f.time))}) ---\n")
-                    append(f.content?.take(12_000) ?: "(لم يُستخرج محتواه بعد)").append('\n')
-                }
-            }
-
-            // ملخصات الكتب (الأقسام)
-            val summaries = all.filter { it.summary.isNotBlank() }
-            if (summaries.isNotEmpty()) {
-                append("\n=== ملخصات كتبه (أقسامه) ===\n")
-                summaries.forEach { append("- ${it.path(all)}: ${clean(it.summary)}\n") }
-            }
-
-            // الروابط بين الملاحظات وأسبابها
-            if (rel.isNotEmpty()) {
-                append("\n=== روابط بين ملاحظاته (وسببها) ===\n")
-                rel.take(400).forEach { r ->
-                    val a = byId[r.a]?.let { clean(it.text).take(60) } ?: return@forEach
-                    val b = byId[r.b]?.let { clean(it.text).take(60) } ?: return@forEach
-                    append("- «$a» ↔ «$b»: ${r.why}\n")
-                }
-            }
-        }
-
-        // الجزء المتغير
-        val found = searchNotes(text, 8)
-        val past = io { repo.messagesOutside(currentConv, 600) }
-        val related = Recall.find(past.map { Note(it.id, it.text, 0, it.convId, it.time) }, text, 10).map { n -> past.first { it.id == n.id } }
-        val pastShown = (related + past.take(20)).distinctBy { it.id }.sortedByDescending { it.id }
-        val volatile = buildString {
-            append("عدد ملاحظاته: ${notes.size}. الأقسام وعدد ملاحظاتها: ")
-            append(all.joinToString("، ") { "${it.path(all)} (${it.count})" }).append('\n')
-            if (found.isNotEmpty()) {
-                append("أقرب ملاحظاته لكلامه الآن (من بحث في عقله):\n")
-                found.forEach { append("- ${clean(it.text).take(300)}\n") }
-            }
-            if (pastShown.isNotEmpty()) {
-                append("مقتطفات من محادثاته السابقة معك (ليستمر الحديث؛ لا تكررها حرفياً):\n")
-                var n = 0
-                for (m in pastShown) {
-                    val line = "- (${fmt.format(java.util.Date(m.time))}) ${if (m.role == "user") "هو" else "أنت"}: ${clean(m.text).take(220)}\n"
-                    n += line.length
-                    if (n > 8000) break
-                    append(line)
-                }
-            }
-        }
-        return stable + Persona.SPLIT + volatile
+        return ctx.stable + Persona.SPLIT + ctx.volatile
     }
 
     /** عدد نتائج البحث بحسب الذكاء: Gemini يتسع لكثير، والنموذج على الهاتف لقليل. */
@@ -874,7 +841,12 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
-    companion object { const val GEMINI = "gemini"; const val CLAUDE = "claude" }
+    companion object {
+        const val GEMINI = "gemini"
+        const val CLAUDE = "claude"
+        /** الحد الأقصى (بالأحرف) لما يُعطى للذكاء على الإنترنت من العقل في كل رسالة. */
+        const val BRAIN_BUDGET = 120_000
+    }
 }
 
 /** أمر جاهز للتنفيذ بعد موافقة المستخدم: وصفه بالعربية، وتنفيذه (يعيد نص النتيجة). */
