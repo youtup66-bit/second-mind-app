@@ -415,7 +415,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
      * المحادثة الحالية لا تُكرَّر هنا لأنها تُرسل كاملة في سجل الحوار.
      */
     private suspend fun mind(text: String, currentConv: Long): String {
-        val items = io { brain.loadAll() }.filter { !(it.type == KType.CHAT && "conv:$currentConv" in it.links) }
+        val items = withContext(Dispatchers.IO) { brain.loadAll() }.filter { !(it.type == KType.CHAT && "conv:$currentConv" in it.links) }
         val vectors = io { repo.vectors() }
         val e = embedder
         val qv = if (e != null) runCatching { withContext(Dispatchers.Default) { e.embed(text) } }.getOrNull() else null
