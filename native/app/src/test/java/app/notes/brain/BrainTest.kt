@@ -256,4 +256,61 @@ class BrainTest {
         assertTrue(s.contains("الردود القصيرة"))
         assertFalse(s.contains("الهجري") || s.contains("مهندس"))
     }
+
+    // ===== المرحلة ٥: التوحيد الدوري =====
+
+    /** كشف المكرر: النص نفسه أو تشابه كبير، لا الملاحظات المختلفة. */
+    @Test fun findsDuplicateNotes() {
+        val d = Consolidation.duplicates(listOf(
+            1L to "اشتريت ٦ كاميرات للطابق الأرضي من نوع 2.8",
+            2L to "اشتريت ٦ كاميرات للطابق الأرضي نوع 2.8",
+            3L to "موعد طبيب الأسنان يوم الأحد",
+            4L to "موعد طبيب الأسنان يوم الأحد",
+            5L to "فكرة رواية عن البحر",
+        ))
+        assertTrue(1L to 2L in d)
+        assertTrue(3L to 4L in d)
+        assertFalse(d.any { it.first == 5L || it.second == 5L })
+    }
+
+    /** مرشحو التعارض: موضوع واحد ونوع واحد ونصوص مختلفة، والقديم لا يدخل. */
+    @Test fun conflictCandidates() {
+        val g = Consolidation.conflictGroups(listOf(
+            Memory(1, MemKind.FACT, "عدد الكاميرات", "٦ كاميرات في الأرضي", "current", "", now),
+            Memory(2, MemKind.FACT, "عدد الكاميرات", "٨ كاميرات في الأرضي", "current", "", now),
+            Memory(3, MemKind.FACT, "عدد الكاميرات", "٤ كاميرات", "outdated", "", now),
+            Memory(4, MemKind.PREFERENCE, "القهوة", "يحب القهوة", "current", "", now),
+        ))
+        assertEquals(1, g.size)
+        assertEquals(setOf(1L, 2L), g.first().map { it.id }.toSet())
+    }
+
+    /** الأسئلة المعلّقة من ملخصات المحادثات (تحت عنوانها فقط). */
+    @Test fun openQuestionsFromSummaries() {
+        val s = "المواضيع:\n- نظام الكاميرات\nأسئلة معلّقة:\n- هل يكفي جهاز تسجيل ٨ قنوات؟\n- متى يصل المورد؟\nالقرارات:\n- اعتماد نوع 2.8"
+        val q = Consolidation.openQuestions(listOf(7L to s)).map { it.second }
+        assertEquals(listOf("هل يكفي جهاز تسجيل ٨ قنوات؟", "متى يصل المورد؟"), q)
+    }
+
+    /** المهام المتأخرة: غير منجزة وفات موعدها فقط. */
+    @Test fun overdueTasks() {
+        val o = Consolidation.overdue(listOf(
+            Triple(1L, "شراء الدهان", "todo" to now - day),
+            Triple(2L, "تركيب الإضاءة", "done" to now - day),
+            Triple(3L, "دفع الفاتورة", "todo" to now + day),
+            Triple(4L, "بلا موعد", "todo" to 0L),
+        ), now)
+        assertEquals(listOf(1L), o.map { it.first })
+    }
+
+    /** التنبيه نفسه لا يتكرر ولو أُغلق سابقاً. */
+    @Test fun insightsNotRepeated() {
+        val existing = listOf(Insight(1, InsightKind.OVERDUE, "فات موعد مهمة «شراء الدهان»", "task:1", now, dismissed = true))
+        val f = Consolidation.fresh(existing, listOf(
+            NewInsight(InsightKind.OVERDUE, "فات موعد مهمة «شراء الدهان»", "task:1"),
+            NewInsight(InsightKind.OVERDUE, "فات موعد مهمة «الفاتورة»", "task:3"),
+            NewInsight(InsightKind.OVERDUE, "فات موعد مهمة «الفاتورة»", "task:3"),
+        ))
+        assertEquals(listOf("task:3"), f.map { it.ref })
+    }
 }

@@ -47,7 +47,7 @@ data class Conversation(
 )
 
 /** كل البيانات محفوظة على الهاتف فقط في قاعدة SQLite. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 9) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 10) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sections(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, keywords TEXT, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0, parent_id INTEGER DEFAULT 0)")
@@ -58,6 +58,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 9) {
         db.execSQL(FILES_TABLE)
         db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE)
         db.execSQL(MEMORIES_TABLE)
+        db.execSQL(INSIGHTS_TABLE); db.execSQL(META_TABLE)
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER, role TEXT, text TEXT, time INTEGER)")
         DEFAULT_SECTIONS.forEach { (name, icon, kw) ->
             db.insert("sections", null, ContentValues().apply {
@@ -76,6 +77,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 9) {
         if (oldVersion < 5) { db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE) }
         if (oldVersion < 6) db.execSQL(FILES_TABLE)
         if (oldVersion < 9) db.execSQL(MEMORIES_TABLE)
+        if (oldVersion < 10) { db.execSQL(INSIGHTS_TABLE); db.execSQL(META_TABLE) }
         if (oldVersion < 8) { db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE) }
         if (oldVersion < 7) {
             db.execSQL("ALTER TABLE conversations ADD COLUMN summary TEXT DEFAULT ''")
@@ -94,6 +96,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 9) {
         /** بصمة المعنى لكل ملاحظة (متجه أرقام). */
         /** علاقات أكدها الذكاء بين الملاحظات، مع سببها (a < b دائماً). */
         /** الملفات المرفقة: تُحفظ على الهاتف، ومعها محتواها المستخرج (نص، جداول، وصف الصور). */
+        /** تنبيهات المراجعة الدورية: مكرر، تعارض، سؤال معلّق، مهمة متأخرة. */
+        const val INSIGHTS_TABLE = "CREATE TABLE insights(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, text TEXT, ref TEXT, created INTEGER, dismissed INTEGER DEFAULT 0)"
+        /** قيم داخلية (مثل وقت آخر مراجعة). */
+        const val META_TABLE = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)"
         /** الذاكرة طويلة المدى: نوع، موضوع، نص، حالة (current/outdated)، مصدر، وما حلّ محلها. */
         const val MEMORIES_TABLE = "CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, subject TEXT, text TEXT, status TEXT DEFAULT 'current', source TEXT, created INTEGER, replaced_by INTEGER DEFAULT 0)"
         /** المشاريع: اسم ووصف وحالة (active، done، archived). */
@@ -298,6 +304,42 @@ class Repo(private val helper: Db) {
         })
         db.update("conversations", ContentValues().apply { put("time", time) }, "id = ?", arrayOf(convId.toString()))
         return Msg(id, convId, role, text, time)
+    }
+
+    // ---- المراجعة الدورية ----
+    fun addInsight(kind: String, text: String, ref: String): Long = db.insert("insights", null, ContentValues().apply {
+        put("kind", kind); put("text", text); put("ref", ref); put("created", System.currentTimeMillis())
+    })
+
+    fun dismissInsight(id: Long) {
+        db.update("insights", ContentValues().apply { put("dismissed", 1) }, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun insights(): List<app.notes.brain.Insight> {
+        val out = mutableListOf<app.notes.brain.Insight>()
+        db.rawQuery("SELECT id, kind, text, ref, created, dismissed FROM insights ORDER BY id DESC", null).use { c ->
+            while (c.moveToNext()) out += app.notes.brain.Insight(
+                c.getLong(0), app.notes.brain.InsightKind.of(c.getString(1) ?: ""), c.getString(2) ?: "", c.getString(3) ?: "",
+                c.getLong(4), c.getInt(5) == 1,
+            )
+        }
+        return out
+    }
+
+    fun meta(key: String): String? =
+        db.rawQuery("SELECT value FROM meta WHERE key = ?", arrayOf(key)).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    fun setMeta(key: String, value: String) {
+        db.insertWithOnConflict("meta", null, ContentValues().apply { put("key", key); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** رسائل أُضيفت بعد وقت معيّن (الأقدم أولاً). */
+    fun messagesSince(time: Long): List<Msg> {
+        val out = mutableListOf<Msg>()
+        db.rawQuery("SELECT id, conv_id, role, text, time FROM messages WHERE time > ? ORDER BY id", arrayOf(time.toString())).use { c ->
+            while (c.moveToNext()) out += Msg(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3), c.getLong(4))
+        }
+        return out
     }
 
     // ---- الذاكرة طويلة المدى ----

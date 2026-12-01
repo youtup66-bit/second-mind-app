@@ -338,6 +338,37 @@ fun ModelsScreen(state: AppState) {
         }
 
 
+        item { SectionTitle("مراجعة العقل (${state.insights.count { !it.dismissed }})", open["review"] == true) { open["review"] = open["review"] != true } }
+        if (open["review"] == true) item {
+            Card {
+                Text(
+                    "كل ١٢ ساعة (مع Gemini أو Claude) يراجع الذكاء عقلك: يلخّص المحادثات، ويستخرج الذاكرة، ويحدّث ملخصات الكتب، " +
+                        "ويكشف المكرر والمتعارض والأسئلة المعلّقة والمهام المتأخرة. لا يحذف شيئاً؛ التنبيهات هنا لتقرر أنت.",
+                    color = TextDim, fontSize = 13.sp,
+                )
+                val last = state.lastReview()
+                Text(
+                    if (last > 0) "آخر مراجعة: ${backupFmt.format(java.util.Date(last))}" else "لم تتم مراجعة بعد",
+                    color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
+                )
+                TextButton(onClick = { state.reviewNow() }) { Text("راجع الآن") }
+                if (state.reviewStatus.isNotEmpty()) Text(state.reviewStatus, color = Accent2, fontSize = 13.sp)
+                val open0 = state.insights.filter { !it.dismissed }
+                if (open0.isEmpty()) Text("لا تنبيهات.", color = TextDim, fontSize = 13.sp)
+                app.notes.brain.InsightKind.values().forEach { k ->
+                    val list = open0.filter { it.kind == k }
+                    if (list.isEmpty()) return@forEach
+                    Text(k.label, color = Accent2, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                    list.forEach { i ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(i.text, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text("✕", color = TextDim, modifier = Modifier.clip(CircleShape).clickable { state.dismissInsight(i.id) }.padding(8.dp))
+                        }
+                    }
+                }
+            }
+        }
+
         item { SectionTitle("الذاكرة (${state.memories.count { it.current }})", open["memory"] == true) { open["memory"] = open["memory"] != true } }
         if (open["memory"] == true) item {
             Card {

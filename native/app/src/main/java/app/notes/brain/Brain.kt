@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 
 /** نوع العنصر في العقل. */
 enum class KType(val label: String) {
-    MEMORY("ذاكرة"), PROJECT("مشروع"), TASK("مهمة"), NOTE("ملاحظة"), EPISODE("ملخص محادثة"), CHAT("محادثة"), FILE("ملف"), SUMMARY("ملخص كتاب"), PREF("إعدادات"), OTHER("عنصر"),
+    INSIGHT("تنبيه مراجعة"), MEMORY("ذاكرة"), PROJECT("مشروع"), TASK("مهمة"), NOTE("ملاحظة"), EPISODE("ملخص محادثة"), CHAT("محادثة"), FILE("ملف"), SUMMARY("ملخص كتاب"), PREF("إعدادات"), OTHER("عنصر"),
 }
 
 /**

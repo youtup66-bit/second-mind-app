@@ -37,6 +37,9 @@ class ClaudeEngine(key: String, private val model: String) : AiEngine {
 
     private val client: AnthropicClient = AnthropicOkHttpClient.builder().apiKey(key).build()
 
+    override suspend fun complete(system: String, user: String): String? =
+        generate(system, listOf("user" to user), maxTokens = 4000).ifBlank { null }
+
     override suspend fun extractMemories(system: String, user: String): String? =
         generate(system, listOf("user" to user), maxTokens = 4000).ifBlank { null }
 

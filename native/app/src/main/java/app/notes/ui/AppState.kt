@@ -32,6 +32,9 @@ import app.notes.brain.ChatConnector
 import app.notes.brain.ContextBuilder
 import app.notes.brain.FilesConnector
 import app.notes.brain.EpisodesConnector
+import app.notes.brain.Consolidator
+import app.notes.brain.Insight
+import app.notes.brain.InsightsConnector
 import app.notes.brain.MemKind
 import app.notes.brain.Memory
 import app.notes.brain.MemoryConnector
@@ -70,6 +73,12 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         private set
     var sectionLinks by mutableStateOf(listOf<SectionLink>())
         private set
+    /** تنبيهات المراجعة الدورية، وحالة المراجعة. */
+    var insights by mutableStateOf(listOf<Insight>())
+        private set
+    var reviewStatus by mutableStateOf("")
+        private set
+
     /** الذاكرة طويلة المدى (الحالية والقديمة). */
     var memories by mutableStateOf(listOf<Memory>())
         private set
@@ -158,6 +167,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         models.activePath = GEMINI
         extractPending()
         summarizePending()
+        Consolidator.schedule(models.ctx)
         return true
     }
 
@@ -171,6 +181,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         models.activePath = CLAUDE
         extractPending()
         summarizePending()
+        Consolidator.schedule(models.ctx)
         return true
     }
 
@@ -203,6 +214,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         val (pr, tk, pl) = io { Triple(repo.projects(), repo.tasks(), repo.projectLinks()) }
         projects = pr; tasks = tk; projectLinks = pl
         memories = io { repo.memories() }
+        insights = io { repo.insights() }
     }
 
     fun newChat() {
@@ -321,6 +333,29 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     }
 
     fun deleteMemory(id: Long) = scope.launch { io { repo.deleteMemory(id) }; refresh() }
+
+    // ================= المراجعة الدورية =================
+
+    private var reviewJob: Job? = null
+
+    /** مراجعة العقل الآن (تعمل تلقائياً كل ١٢ ساعة أيضاً). */
+    fun reviewNow() {
+        if (reviewJob?.isActive == true) return
+        if (!online) { reviewStatus = "المراجعة تحتاج Gemini أو Claude."; return }
+        val e = engine
+        reviewJob = scope.launch {
+            reviewStatus = "يراجع عقلك… (قد يأخذ دقيقة)"
+            reviewStatus = try {
+                val r = withContext(Dispatchers.IO) { Consolidator(repo, e).run() }
+                "تمت ✓ لُخّصت ${r.chatsSummarized} محادثة، وأُضيفت ${r.memoriesAdded} ذكرى، وحُدّث ${r.booksUpdated} كتاب، و${r.insightsAdded} تنبيه جديد."
+            } catch (t: Throwable) { "تعذّرت المراجعة: ${t.message ?: "خطأ"}" }
+            refresh()
+        }
+    }
+
+    fun lastReview(): Long = runCatching { repo.meta("last_consolidation")?.toLongOrNull() }.getOrNull() ?: 0L
+
+    fun dismissInsight(id: Long) = scope.launch { io { repo.dismissInsight(id) }; refresh() }
 
     // ================= ذاكرة المحادثات =================
 
@@ -576,6 +611,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         register(SummariesConnector(repo))
         register(EpisodesConnector(repo))
         register(MemoryConnector(repo))
+        register(InsightsConnector(repo))
         val dfmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("ar"))
         register(ProjectsConnector(repo) { dfmt.format(java.util.Date(it)) })
         register(TasksConnector(repo) { dfmt.format(java.util.Date(it)) })

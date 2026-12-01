@@ -136,3 +136,9 @@ class MemoryConnector(private val repo: Repo) : DataConnector {
     override val name = "memory"
     override suspend fun load(): List<KItem> = MemoryLogic.items(repo.memories())
 }
+
+/** تنبيهات المراجعة الدورية (غير المغلقة): مكرر، تعارض، سؤال معلّق، مهمة متأخرة. */
+class InsightsConnector(private val repo: Repo) : DataConnector {
+    override val name = "insights"
+    override suspend fun load(): List<KItem> = Consolidation.items(repo.insights())
+}
