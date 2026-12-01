@@ -313,4 +313,38 @@ class BrainTest {
         ))
         assertEquals(listOf("task:3"), f.map { it.ref })
     }
+
+    // ===== المرحلة ٦: أوامر أوسع =====
+
+    /** الطلبات الجديدة تُعرف أوامرَ، والكلام العادي لا. */
+    @Test fun recognizesNewCommands() {
+        listOf(
+            "اكتب ملاحظة: موعد الصيانة يوم السبت",
+            "عدّل ملاحظة الكاميرات: صارت ٨",
+            "اكتب تقريراً عن نظام الكاميرات",
+            "اربط ملاحظة الكاميرات بملاحظة المورد",
+            "سمِّ هذه المحادثة خطة الكاميرات",
+            "أنجزت مهمة الدهان",
+            "تذكّر أني أفضّل الردود القصيرة",
+        ).forEach { assertTrue(it, app.notes.ai.ActionPlanner.looksLikeCommand(it)) }
+        listOf("اشتريت قهوة اليوم", "أشعر بالتعب").forEach { assertFalse(it, app.notes.ai.ActionPlanner.looksLikeCommand(it)) }
+    }
+
+    /** قراءة الأوامر الجديدة من رد الذكاء. */
+    @Test fun parsesNewActions() {
+        val raw = "{\"actions\":[{\"type\":\"edit_note\",\"query\":\"الكاميرات\",\"new_text\":\"٨ كاميرات\"}," +
+            "{\"type\":\"report\",\"topic\":\"نظام الكاميرات\"},{\"type\":\"link_notes\",\"a\":\"كاميرات\",\"b\":\"المورد\",\"why\":\"نفس الطلب\"}]}"
+        val a = app.notes.ai.ActionPlanner.parse(raw)
+        assertEquals(listOf("edit_note", "report", "link_notes"), a.map { it.type })
+        assertEquals("٨ كاميرات", a[0]["new_text"])
+        assertEquals("نفس الطلب", a[2]["why"])
+    }
+
+    /** الملاحظة المعدّلة: الذكاء يرى الحالي ويعرف السابق، والبحث يجدها بالحالي. */
+    @Test fun editedNoteKeepsPreviousVersion() {
+        val items = listOf(note(1, "٨ كاميرات في الطابق الأرضي\n(كانت سابقاً: «٦ كاميرات في الطابق الأرضي»)"), note(2, "وصفة الكعك"))
+        val top = Retriever(items).search("كم كاميرا في الطابق الأرضي؟", now).first().item
+        assertEquals("note:1", top.key)
+        assertTrue(top.text.startsWith("٨") && top.text.contains("كانت سابقاً"))
+    }
 }

@@ -14,9 +14,9 @@ object ActionPlanner {
     /** فحص سريع قبل سؤال الذكاء: هل يبدو الكلام أمراً للتطبيق؟ (يوفر وقت النموذج على الملاحظات العادية) */
     private val verbs = Regex(
         "(^|\\s)(انشي|انشئ|اصنع|اضف|زد|احذف|امسح|ازل|الغ|انقل|حول|غير|بدل|سم|اعد تسميه|لخص|افتح|اعرض|" +
-            "شغل|اوقف|فعل|عطل|اجعل|كبر|صغر|خذ نسخه|انسخ|استخدم|انجزت|اكملت|اربط|ابدا|ارشف)",
+            "شغل|اوقف|فعل|عطل|اجعل|كبر|صغر|خذ نسخه|انسخ|استخدم|انجزت|اكملت|اربط|ابدا|ارشف|اكتب|سجل|دون|عدل|صحح|حدث)",
     )
-    private val nouns = Regex("(قسم|اقسام|كتاب|ملاحظ|كره|نسخه احتياطيه|النموذج|gemini|claude|جيميني|الذكاء|لون|فرعي|مشروع|مشاريع|مهمه|مهام)", RegexOption.IGNORE_CASE)
+    private val nouns = Regex("(قسم|اقسام|كتاب|ملاحظ|كره|نسخه احتياطيه|النموذج|gemini|claude|جيميني|الذكاء|لون|فرعي|مشروع|مشاريع|مهمه|مهام|تقرير|محادثه)", RegexOption.IGNORE_CASE)
 
     fun looksLikeCommand(text: String): Boolean {
         val t = Arabic.normalize(text)
@@ -45,6 +45,12 @@ object ActionPlanner {
 {"type":"backup_now"}
 {"type":"bubble","on":"true أو false أو فارغ","color":"بنفسجي|أزرق|فيروزي|أخضر|برتقالي|أحمر|وردي|أبيض|رمادي أو فارغ","size":"صغير|متوسط|كبير أو فارغ"}
 {"type":"switch_ai","target":"gemini أو claude أو basic أو اسم نموذج على الهاتف"}
+{"type":"create_note","text":"نص الملاحظة","section":"القسم أو فارغ ليصنّفها الذكاء"}
+{"type":"edit_note","query":"كلمات تحدد الملاحظة","new_text":"النص الجديد كاملاً"}
+{"type":"link_notes","a":"كلمات من الملاحظة الأولى","b":"كلمات من الثانية","why":"سبب الربط"}
+{"type":"link_all"}
+{"type":"report","topic":"موضوع التقرير"}
+{"type":"rename_conversation","title":"العنوان الجديد للمحادثة الحالية"}
 {"type":"remember","kind":"fact أو decision أو preference أو instruction","subject":"موضوع قصير","text":"ما يُتذكر"}
 {"type":"forget","query":"كلمات من الذكرى التي تُنسى"}
 {"type":"create_project","name":"اسم المشروع","description":"وصف قصير أو فارغ"}
@@ -61,6 +67,9 @@ object ActionPlanner {
 "أنشئ مشروع تجديد البيت وأضف له مهمة شراء الدهان يوم 2026-12-10" ← {"actions":[{"type":"create_project","name":"تجديد البيت","description":""},{"type":"add_task","title":"شراء الدهان","project":"تجديد البيت","due":"2026-12-10"}]}
 "أنجزت مهمة الدهان" ← {"actions":[{"type":"set_task_status","task":"الدهان","status":"done"}]}
 "اربط هذه المحادثة بمشروع المستشفى" ← {"actions":[{"type":"link_to_project","project":"المستشفى","what":"conversation","query":""}]}
+"اكتب ملاحظة: موعد الصيانة يوم السبت" ← {"actions":[{"type":"create_note","text":"موعد الصيانة يوم السبت","section":""}]}
+"عدّل ملاحظة الكاميرات: صارت ٨ كاميرات في الأرضي" ← {"actions":[{"type":"edit_note","query":"الكاميرات","new_text":"٨ كاميرات في الطابق الأرضي"}]}
+"اكتب تقريراً عن نظام الكاميرات" ← {"actions":[{"type":"report","topic":"نظام الكاميرات"}]}
 "تذكّر أني أفضّل الردود القصيرة" ← {"actions":[{"type":"remember","kind":"preference","subject":"أسلوب الرد","text":"يفضّل الردود القصيرة"}]}
 "انسَ موضوع السفر إلى تركيا" ← {"actions":[{"type":"forget","query":"السفر إلى تركيا"}]}
 "اشتريت قهوة اليوم" ← {"actions":[]}

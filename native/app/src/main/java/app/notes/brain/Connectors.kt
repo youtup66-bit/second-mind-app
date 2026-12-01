@@ -19,10 +19,13 @@ class NotesConnector(private val repo: Repo) : DataConnector {
             neighbours.getOrPut(r.a) { mutableSetOf() } += "note:${r.b}"
             neighbours.getOrPut(r.b) { mutableSetOf() } += "note:${r.a}"
         }
+        val history = repo.noteHistory()
         return repo.notes().map { n ->
             val sec = sections.firstOrNull { it.id == n.sectionId }
+            // ما كانت عليه قبل التعديل (آخر نسختين)، ليعرف الذكاء الحالي من السابق
+            val before = history[n.id].orEmpty().take(2).joinToString("") { (t, _) -> "\n(كانت سابقاً: «${t.take(300)}»)" }
             KItem(
-                key = "note:${n.id}", type = KType.NOTE, title = sec?.path(sections).orEmpty(), text = n.text, time = n.time,
+                key = "note:${n.id}", type = KType.NOTE, title = sec?.path(sections).orEmpty(), text = n.text + before, time = n.time,
                 links = buildSet {
                     if (n.convId != 0L) add("conv:${n.convId}")
                     add("sec:${n.sectionId}")

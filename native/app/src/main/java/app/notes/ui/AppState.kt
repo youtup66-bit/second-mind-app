@@ -53,6 +53,8 @@ import app.notes.ai.Recall
 import app.notes.ai.Embedder
 import app.notes.ai.Semantic
 import app.notes.data.Conversation
+import app.notes.brain.KItem
+import app.notes.data.Db
 import app.notes.data.Msg
 import app.notes.data.Note
 import app.notes.data.Repo
@@ -77,6 +79,10 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     var insights by mutableStateOf(listOf<Insight>())
         private set
     var reviewStatus by mutableStateOf("")
+        private set
+
+    /** النسخ السابقة للملاحظات المعدّلة. */
+    var noteHistory by mutableStateOf(mapOf<Long, List<Pair<String, Long>>>())
         private set
 
     /** الذاكرة طويلة المدى (الحالية والقديمة). */
@@ -215,6 +221,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         projects = pr; tasks = tk; projectLinks = pl
         memories = io { repo.memories() }
         insights = io { repo.insights() }
+        noteHistory = io { repo.noteHistory() }
     }
 
     fun newChat() {
@@ -828,6 +835,14 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         return false
     }
 
+    /** أنسب ملاحظة لكلمات الطلب (بحث العقل نفسه)، أو null. */
+    private fun bestNote(query: String, notes: List<Note>): Note? {
+        if (query.isBlank()) return null
+        val items = notes.map { KItem("note:${it.id}", KType.NOTE, "", it.text, it.time) }
+        val key = Retriever(items).search(query, System.currentTimeMillis(), limit = 1).firstOrNull()?.item?.key ?: return null
+        return notes.firstOrNull { "note:${it.id}" == key }
+    }
+
     private fun matchNotes(query: String, notes: List<Note>): List<Note> {
         val q = Arabic.normalize(query.trim())
         if (q.isEmpty()) return notes
@@ -936,6 +951,50 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                     }
                     "عُدّلت الكرة العائمة"
                 }
+            }
+            "create_note" -> {
+                val text = a["text"].ifBlank { fail("لم يُذكر نص الملاحظة.") }
+                val sec = a["section"].takeIf { it.isNotBlank() }?.let { need(it, all) }
+                Planned("إنشاء ملاحظة: «${text.take(80)}»" + (sec?.let { " في «${it.path(all)}»" } ?: "")) {
+                    val section = sec ?: ((if (engine !is BasicEngine) runCatching { engine.classify(text, sections) }.getOrNull() else null)
+                        ?: Classifier.classify(text, sections))
+                    val nid = io { repo.addNote(text, section.id, convId) }
+                    embedder?.let { e -> runCatching { withContext(Dispatchers.Default) { e.embed(text) } }.getOrNull()?.let { v -> io { repo.saveVector(nid, v) } } }
+                    relateLater(Note(nid, text, section.id, convId, System.currentTimeMillis()))
+                    "حُفظت الملاحظة في «${section.name}»"
+                }
+            }
+            "edit_note" -> {
+                val newText = a["new_text"].ifBlank { fail("لم يُذكر النص الجديد.") }
+                val target = bestNote(a["query"], notes) ?: fail("لم أجد ملاحظة فيها «${a["query"]}».")
+                Planned("تعديل ملاحظة «${target.text.take(50)}» إلى «${newText.take(80)}» (تُحفظ النسخة القديمة)") {
+                    updateNote(target.id, newText).join(); "عُدّلت الملاحظة، والنسخة القديمة محفوظة في سجلها"
+                }
+            }
+            "link_notes" -> {
+                val na = bestNote(a["a"], notes) ?: fail("لم أجد ملاحظة فيها «${a["a"]}».")
+                val nb = bestNote(a["b"], notes.filter { it.id != na.id }) ?: fail("لم أجد ملاحظة فيها «${a["b"]}».")
+                val why = "${Db.USER_LINK}: " + a["why"].ifBlank { "ربطتهما بنفسك" }
+                Planned("ربط «${na.text.take(40)}» بـ«${nb.text.take(40)}» — $why") {
+                    io { repo.addRelation(Relation(na.id, nb.id, why)) }; "رُبطت الملاحظتان"
+                }
+            }
+            "link_all" -> Planned("ربط ملاحظاتي القديمة بالذكاء (في الخلفية)") { linkOld(); "بدأ الربط؛ تابع التقدم في صفحة النماذج" }
+            "report" -> {
+                val topic = a["topic"].ifBlank { fail("حدّد موضوع التقرير.") }
+                if (!online) fail("كتابة التقارير تحتاج Gemini أو Claude.")
+                Planned("كتابة تقرير عن «$topic» من كل ما في التطبيق") {
+                    status = "يكتب التقرير…"
+                    val ctx = mind(topic, convId).replace(Persona.SPLIT, "\n\n")
+                    val report = engine.complete(REPORT_SYSTEM, "موضوع التقرير: $topic\n\nما في التطبيق:\n$ctx")
+                        ?: fail("لم يكتب الذكاء التقرير، جرّب مرة أخرى.")
+                    "التقرير:\n\n$report"
+                }
+            }
+            "rename_conversation" -> {
+                val title = a["title"].ifBlank { fail("لم يُذكر العنوان الجديد.") }
+                val cid = convId.takeIf { it != 0L } ?: fail("لا توجد محادثة حالية.")
+                Planned("تسمية هذه المحادثة «$title»") { io { repo.renameConversation(cid, title) }; "سُمّيت المحادثة «$title»" }
             }
             "remember" -> {
                 val text = a["text"].ifBlank { fail("لم يُذكر ما يُتذكر.") }
@@ -1086,10 +1145,10 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
     }
 
     /** تعديل ملاحظة من الكتاب (يبقى قسمها كما هو). */
-    fun updateNote(noteId: Long, raw: String) {
+    fun updateNote(noteId: Long, raw: String): Job {
         val text = raw.trim()
-        if (text.isEmpty()) return
-        scope.launch {
+        if (text.isEmpty()) return Job().apply { complete() }
+        return scope.launch {
             io { repo.updateNote(noteId, text) }
             embedder?.let { e ->
                 runCatching { withContext(Dispatchers.Default) { e.embed(text) } }.getOrNull()?.let { v -> io { repo.saveVector(noteId, v) } }
@@ -1134,3 +1193,9 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
 
 /** أمر جاهز للتنفيذ بعد موافقة المستخدم: وصفه بالعربية، وتنفيذه (يعيد نص النتيجة). */
 class Planned(val describe: String, val run: suspend () -> String)
+
+/** تعليمات كتابة تقرير من بيانات التطبيق. */
+private const val REPORT_SYSTEM =
+    "اكتب تقريراً منظماً بالعربية عن الموضوع المطلوب، معتمداً فقط على ما في تطبيق المستخدم (ملاحظاته ومحادثاته وملفاته ومشاريعه وذاكرته). " +
+        "ابدأ بخلاصة من سطرين، ثم أقساماً بعناوين قصيرة: الوقائع والأرقام، والقرارات، والمهام والحالة، والأسئلة المفتوحة. " +
+        "اذكر التواريخ والأرقام كما وردت، وميّز القديم من الحالي، ولا تخترع ما ليس في البيانات؛ وإن نقصت معلومة فاذكر أنها ناقصة."

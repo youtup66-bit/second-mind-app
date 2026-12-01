@@ -103,7 +103,8 @@ fun BookScreen(state: AppState, book: Section, startNoteId: Long? = null, onBack
                 modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
             ) {
                 if (page == 0) Cover(state, section, list.size)
-                else NotePage(list[page - 1], page, list.size, related = state.relatedTo(list[page - 1].id), onEdit = { editingNote = it; editText = it.text }, onMove = { moving = it }, onDelete = {
+                else NotePage(list[page - 1], page, list.size, related = state.relatedTo(list[page - 1].id),
+                    history = state.noteHistory[list[page - 1].id].orEmpty(), onEdit = { editingNote = it; editText = it.text }, onMove = { moving = it }, onDelete = {
                     state.deleteNote(it.id); reload++
                 })
             }
@@ -207,12 +208,25 @@ private fun Cover(state: AppState, section: Section, count: Int) {
 private fun NotePage(
     note: Note, page: Int, total: Int, onEdit: (Note) -> Unit, onMove: (Note) -> Unit, onDelete: (Note) -> Unit,
     related: List<Pair<Note, String>> = emptyList(),
+    history: List<Pair<String, Long>> = emptyList(),
 ) {
     Column(Modifier.fillMaxSize().padding(22.dp)) {
         Text(dateFmt.format(Date(note.time)), color = Ink.copy(alpha = 0.6f), fontSize = 13.sp)
         Spacer(Modifier.height(14.dp))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Text(note.text, color = Ink, fontSize = 19.sp, lineHeight = 32.sp, fontFamily = FontFamily.Serif)
+            // النسخ السابقة (لا يضيع ما كان قبل التعديل)
+            if (history.isNotEmpty()) {
+                Spacer(Modifier.height(18.dp))
+                Text("التعديلات السابقة", color = Ink.copy(alpha = 0.55f), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                history.forEach { (old, time) ->
+                    Text(
+                        "${dateFmt.format(Date(time))}: «${old.replace('\n', ' ').take(120)}»",
+                        color = Ink.copy(alpha = 0.6f), fontSize = 13.sp, lineHeight = 20.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
             // الروابط التي أكدها الذكاء، مع سبب كل منها
             if (related.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))

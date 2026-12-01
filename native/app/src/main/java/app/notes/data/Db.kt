@@ -47,7 +47,7 @@ data class Conversation(
 )
 
 /** كل البيانات محفوظة على الهاتف فقط في قاعدة SQLite. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 10) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 11) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sections(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, keywords TEXT, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0, parent_id INTEGER DEFAULT 0)")
@@ -59,6 +59,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 10) {
         db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE)
         db.execSQL(MEMORIES_TABLE)
         db.execSQL(INSIGHTS_TABLE); db.execSQL(META_TABLE)
+        db.execSQL(NOTE_HISTORY_TABLE)
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER, role TEXT, text TEXT, time INTEGER)")
         DEFAULT_SECTIONS.forEach { (name, icon, kw) ->
             db.insert("sections", null, ContentValues().apply {
@@ -78,6 +79,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 10) {
         if (oldVersion < 6) db.execSQL(FILES_TABLE)
         if (oldVersion < 9) db.execSQL(MEMORIES_TABLE)
         if (oldVersion < 10) { db.execSQL(INSIGHTS_TABLE); db.execSQL(META_TABLE) }
+        if (oldVersion < 11) db.execSQL(NOTE_HISTORY_TABLE)
         if (oldVersion < 8) { db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE) }
         if (oldVersion < 7) {
             db.execSQL("ALTER TABLE conversations ADD COLUMN summary TEXT DEFAULT ''")
@@ -96,6 +98,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 10) {
         /** بصمة المعنى لكل ملاحظة (متجه أرقام). */
         /** علاقات أكدها الذكاء بين الملاحظات، مع سببها (a < b دائماً). */
         /** الملفات المرفقة: تُحفظ على الهاتف، ومعها محتواها المستخرج (نص، جداول، وصف الصور). */
+        /** النسخ السابقة لكل ملاحظة عُدّلت (لا يضيع ما كان). */
+        /** بداية سبب الروابط التي طلبها المستخدم (لا تُحذف عند تعديل الملاحظة). */
+        const val USER_LINK = "بطلبك"
+        const val NOTE_HISTORY_TABLE = "CREATE TABLE note_history(id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER, text TEXT, time INTEGER)"
         /** تنبيهات المراجعة الدورية: مكرر، تعارض، سؤال معلّق، مهمة متأخرة. */
         const val INSIGHTS_TABLE = "CREATE TABLE insights(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, text TEXT, ref TEXT, created INTEGER, dismissed INTEGER DEFAULT 0)"
         /** قيم داخلية (مثل وقت آخر مراجعة). */
@@ -203,9 +209,22 @@ class Repo(private val helper: Db) {
         return out
     }
 
-    fun clearRelations(noteId: Long) {
-        db.delete("relations", "a = ? OR b = ?", arrayOf(noteId.toString(), noteId.toString()))
+    /** حذف روابط الملاحظة ليعيد الذكاء ربطها؛ [keepUser] يُبقي الروابط التي طلبها المستخدم. */
+    fun clearRelations(noteId: Long, keepUser: Boolean = false) {
+        db.delete(
+            "relations", if (keepUser) "(a = ? OR b = ?) AND why NOT LIKE '${Db.USER_LINK}%'" else "a = ? OR b = ?",
+            arrayOf(noteId.toString(), noteId.toString()),
+        )
         db.delete("linked", "note_id = ?", arrayOf(noteId.toString()))
+    }
+
+    /** النسخ السابقة للملاحظات: معرّف الملاحظة ← (النص، وقت التعديل)، الأحدث أولاً. */
+    fun noteHistory(): Map<Long, List<Pair<String, Long>>> {
+        val out = HashMap<Long, MutableList<Pair<String, Long>>>()
+        db.rawQuery("SELECT note_id, text, time FROM note_history ORDER BY id DESC", null).use { c ->
+            while (c.moveToNext()) out.getOrPut(c.getLong(0)) { mutableListOf() } += (c.getString(1) ?: "") to c.getLong(2)
+        }
+        return out
     }
 
     fun markLinked(noteId: Long) {
@@ -223,7 +242,13 @@ class Repo(private val helper: Db) {
     }
 
     fun updateNote(noteId: Long, text: String, sectionId: Long? = null) {
-        clearRelations(noteId)
+        // حفظ النسخة السابقة قبل التعديل
+        db.rawQuery("SELECT text FROM notes WHERE id = ?", arrayOf(noteId.toString())).use { c ->
+            if (c.moveToFirst() && c.getString(0) != text) db.insert("note_history", null, ContentValues().apply {
+                put("note_id", noteId); put("text", c.getString(0)); put("time", System.currentTimeMillis())
+            })
+        }
+        clearRelations(noteId, keepUser = true)
         db.update("notes", ContentValues().apply {
             put("text", text); if (sectionId != null) put("section_id", sectionId)
         }, "id = ?", arrayOf(noteId.toString()))
@@ -284,6 +309,10 @@ class Repo(private val helper: Db) {
     fun newConversation(title: String): Long = db.insert("conversations", null, ContentValues().apply {
         put("title", title); put("time", System.currentTimeMillis())
     })
+
+    fun renameConversation(id: Long, title: String) {
+        db.update("conversations", ContentValues().apply { put("title", title) }, "id = ?", arrayOf(id.toString()))
+    }
 
     fun setConvSummary(id: Long, summary: String, count: Int) {
         db.update("conversations", ContentValues().apply { put("summary", summary); put("summary_count", count) }, "id = ?", arrayOf(id.toString()))
