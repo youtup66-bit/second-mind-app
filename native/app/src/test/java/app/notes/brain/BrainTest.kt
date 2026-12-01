@@ -206,4 +206,54 @@ class BrainTest {
         val keys = Retriever(items).search("ما المهام التي لم تبدأ؟", now).map { it.item.key }
         assertEquals("task:1", keys.first())
     }
+
+    // ===== المرحلة ٤: الذاكرة الموحدة =====
+
+    private fun mem(id: Long, kind: MemKind, text: String, status: String = "current", by: Long = 0, ageDays: Double = 5.0) =
+        Memory(id, kind, "", text, status, "conv:1", now - (ageDays * day).toLong(), by)
+
+    /** قراءة ما يقترحه الذكاء، وتجاهل الفارغ والنوع المجهول (يصير حقيقة). */
+    @Test fun parsesMemoryCandidates() {
+        val raw = "نص زائد {\"memories\":[{\"kind\":\"decision\",\"subject\":\"الكاميرات\",\"text\":\"اعتماد كاميرات 2.8 للأرضي\",\"replaces\":0}," +
+            "{\"kind\":\"weird\",\"subject\":\"\",\"text\":\"يعمل مهندساً\"},{\"kind\":\"fact\",\"text\":\"\"}]}"
+        val c = MemoryLogic.parse(raw)
+        assertEquals(2, c.size)
+        assertEquals(MemKind.DECISION, c[0].kind)
+        assertEquals(MemKind.FACT, c[1].kind)
+    }
+
+    /** لا تكرار، والتغيير لا يمحو القديم بل يعلّمه قديماً ويشير إلى الجديد. */
+    @Test fun replacingKeepsHistory() {
+        val existing = listOf(mem(1, MemKind.DECISION, "الميزانية ٥٠٠٠ دولار"), mem(2, MemKind.FACT, "يسكن في بغداد"))
+        val plan = MemoryLogic.plan(existing, listOf(
+            MemCandidate(MemKind.DECISION, "الميزانية", "الميزانية ٧٠٠٠ دولار", replaces = 1),
+            MemCandidate(MemKind.FACT, "", "يسكن في بغداد", replaces = 0),   // مكررة
+            MemCandidate(MemKind.FACT, "", "يحب القهوة", replaces = 99),      // يستبدل شيئاً غير موجود
+        ))
+        assertEquals(2, plan.add.size)
+        assertEquals(listOf(1L to 0), plan.outdate)
+        assertEquals(0L, plan.add[1].replaces)
+    }
+
+    /** سيناريو ٨: القرار القديم يبقى معروفاً بأنه قديم، والحالي يتقدم. */
+    @Test fun currentDecisionBeatsOutdated() {
+        val mems = listOf(
+            mem(1, MemKind.DECISION, "الميزانية ٥٠٠٠ دولار", status = "outdated", by = 2, ageDays = 30.0),
+            mem(2, MemKind.DECISION, "الميزانية ٧٠٠٠ دولار", ageDays = 2.0),
+        )
+        val items = MemoryLogic.items(mems)
+        assertTrue(items.first { it.key == "mem:1" }.text.contains("قديم") && items.first { it.key == "mem:1" }.text.contains("٧٠٠٠"))
+        assertEquals("mem:2", Retriever(items).search("كم الميزانية؟", now).first().item.key)
+    }
+
+    /** التعليمات والتفضيلات الحالية فقط تصل مع كل رسالة. */
+    @Test fun standingInstructions() {
+        val s = MemoryLogic.standing(listOf(
+            mem(1, MemKind.PREFERENCE, "يفضّل الردود القصيرة"),
+            mem(2, MemKind.INSTRUCTION, "اكتب التواريخ بالهجري", status = "outdated"),
+            mem(3, MemKind.FACT, "يعمل مهندساً"),
+        ))
+        assertTrue(s.contains("الردود القصيرة"))
+        assertFalse(s.contains("الهجري") || s.contains("مهندس"))
+    }
 }

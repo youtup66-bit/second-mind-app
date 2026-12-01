@@ -47,7 +47,7 @@ data class Conversation(
 )
 
 /** كل البيانات محفوظة على الهاتف فقط في قاعدة SQLite. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 8) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 9) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sections(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, keywords TEXT, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0, parent_id INTEGER DEFAULT 0)")
@@ -57,6 +57,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 8) {
         db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE)
         db.execSQL(FILES_TABLE)
         db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE)
+        db.execSQL(MEMORIES_TABLE)
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER, role TEXT, text TEXT, time INTEGER)")
         DEFAULT_SECTIONS.forEach { (name, icon, kw) ->
             db.insert("sections", null, ContentValues().apply {
@@ -74,6 +75,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 8) {
         if (oldVersion < 4) db.execSQL("ALTER TABLE sections ADD COLUMN parent_id INTEGER DEFAULT 0")
         if (oldVersion < 5) { db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE) }
         if (oldVersion < 6) db.execSQL(FILES_TABLE)
+        if (oldVersion < 9) db.execSQL(MEMORIES_TABLE)
         if (oldVersion < 8) { db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE) }
         if (oldVersion < 7) {
             db.execSQL("ALTER TABLE conversations ADD COLUMN summary TEXT DEFAULT ''")
@@ -92,6 +94,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 8) {
         /** بصمة المعنى لكل ملاحظة (متجه أرقام). */
         /** علاقات أكدها الذكاء بين الملاحظات، مع سببها (a < b دائماً). */
         /** الملفات المرفقة: تُحفظ على الهاتف، ومعها محتواها المستخرج (نص، جداول، وصف الصور). */
+        /** الذاكرة طويلة المدى: نوع، موضوع، نص، حالة (current/outdated)، مصدر، وما حلّ محلها. */
+        const val MEMORIES_TABLE = "CREATE TABLE memories(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, subject TEXT, text TEXT, status TEXT DEFAULT 'current', source TEXT, created INTEGER, replaced_by INTEGER DEFAULT 0)"
         /** المشاريع: اسم ووصف وحالة (active، done، archived). */
         const val PROJECTS_TABLE = "CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, status TEXT DEFAULT 'active', created INTEGER, updated INTEGER)"
         /** المهام: داخل مشروع (project_id) أو مستقلة (0)، بحالة (todo، doing، done) وموعد اختياري. */
@@ -294,6 +298,30 @@ class Repo(private val helper: Db) {
         })
         db.update("conversations", ContentValues().apply { put("time", time) }, "id = ?", arrayOf(convId.toString()))
         return Msg(id, convId, role, text, time)
+    }
+
+    // ---- الذاكرة طويلة المدى ----
+    fun addMemory(kind: String, subject: String, text: String, source: String): Long = db.insert("memories", null, ContentValues().apply {
+        put("kind", kind); put("subject", subject); put("text", text); put("status", "current"); put("source", source)
+        put("created", System.currentTimeMillis())
+    })
+
+    /** تعليم ذكرى بأنها قديمة (لا تُحذف)، مع ما حلّ محلها. */
+    fun outdateMemory(id: Long, replacedBy: Long) {
+        db.update("memories", ContentValues().apply { put("status", "outdated"); put("replaced_by", replacedBy) }, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteMemory(id: Long) { db.delete("memories", "id = ?", arrayOf(id.toString())) }
+
+    fun memories(): List<app.notes.brain.Memory> {
+        val out = mutableListOf<app.notes.brain.Memory>()
+        db.rawQuery("SELECT id, kind, subject, text, status, source, created, replaced_by FROM memories ORDER BY id", null).use { c ->
+            while (c.moveToNext()) out += app.notes.brain.Memory(
+                c.getLong(0), app.notes.brain.MemKind.of(c.getString(1) ?: ""), c.getString(2) ?: "", c.getString(3) ?: "",
+                c.getString(4) ?: "current", c.getString(5) ?: "", c.getLong(6), c.getLong(7),
+            )
+        }
+        return out
     }
 
     // ---- المشاريع والمهام ----

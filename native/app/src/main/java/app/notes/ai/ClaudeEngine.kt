@@ -37,6 +37,9 @@ class ClaudeEngine(key: String, private val model: String) : AiEngine {
 
     private val client: AnthropicClient = AnthropicOkHttpClient.builder().apiKey(key).build()
 
+    override suspend fun extractMemories(system: String, user: String): String? =
+        generate(system, listOf("user" to user), maxTokens = 4000).ifBlank { null }
+
     override suspend fun summarizeChat(title: String, transcript: String): String? =
         generate(CHAT_SUMMARY_SYSTEM, listOf("user" to "عنوان المحادثة: $title\n\n${transcript.takeLast(60_000)}"), maxTokens = 4000)
             .ifBlank { null }

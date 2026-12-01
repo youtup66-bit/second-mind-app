@@ -20,6 +20,8 @@ object ActionPlanner {
 
     fun looksLikeCommand(text: String): Boolean {
         val t = Arabic.normalize(text)
+        // «تذكّر أن…» و«انسَ…» أوامر للذاكرة ولو بلا اسم قسم أو مشروع
+        if (text.length < 400 && Regex("(^|\\s)(تذكر|انس|احفظ في ذاكرتك)(\\s|$)").containsMatchIn(t)) return true
         return text.length < 400 && verbs.containsMatchIn(t) && nouns.containsMatchIn(t)
     }
 
@@ -43,6 +45,8 @@ object ActionPlanner {
 {"type":"backup_now"}
 {"type":"bubble","on":"true أو false أو فارغ","color":"بنفسجي|أزرق|فيروزي|أخضر|برتقالي|أحمر|وردي|أبيض|رمادي أو فارغ","size":"صغير|متوسط|كبير أو فارغ"}
 {"type":"switch_ai","target":"gemini أو claude أو basic أو اسم نموذج على الهاتف"}
+{"type":"remember","kind":"fact أو decision أو preference أو instruction","subject":"موضوع قصير","text":"ما يُتذكر"}
+{"type":"forget","query":"كلمات من الذكرى التي تُنسى"}
 {"type":"create_project","name":"اسم المشروع","description":"وصف قصير أو فارغ"}
 {"type":"add_task","title":"عنوان المهمة","project":"اسم المشروع أو فارغ لمهمة مستقلة","due":"YYYY-MM-DD أو فارغ"}
 {"type":"set_task_status","task":"كلمات من عنوان المهمة","status":"todo أو doing أو done"}
@@ -57,6 +61,8 @@ object ActionPlanner {
 "أنشئ مشروع تجديد البيت وأضف له مهمة شراء الدهان يوم 2026-12-10" ← {"actions":[{"type":"create_project","name":"تجديد البيت","description":""},{"type":"add_task","title":"شراء الدهان","project":"تجديد البيت","due":"2026-12-10"}]}
 "أنجزت مهمة الدهان" ← {"actions":[{"type":"set_task_status","task":"الدهان","status":"done"}]}
 "اربط هذه المحادثة بمشروع المستشفى" ← {"actions":[{"type":"link_to_project","project":"المستشفى","what":"conversation","query":""}]}
+"تذكّر أني أفضّل الردود القصيرة" ← {"actions":[{"type":"remember","kind":"preference","subject":"أسلوب الرد","text":"يفضّل الردود القصيرة"}]}
+"انسَ موضوع السفر إلى تركيا" ← {"actions":[{"type":"forget","query":"السفر إلى تركيا"}]}
 "اشتريت قهوة اليوم" ← {"actions":[]}
             """.trimIndent(),
         )

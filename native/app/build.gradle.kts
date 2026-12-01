@@ -74,6 +74,8 @@ dependencies {
     implementation("com.anthropic:anthropic-java:3.3.0")
 
     testImplementation("junit:junit:4.13.2")
+    // org.json الحقيقي للاختبارات (نسخة أندرويد في الاختبارات فارغة)
+    testImplementation("org.json:json:20240303")
     // نموذج الفهم بالمعنى (بصمات المعنى) على الهاتف
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

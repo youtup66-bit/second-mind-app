@@ -338,6 +338,32 @@ fun ModelsScreen(state: AppState) {
         }
 
 
+        item { SectionTitle("الذاكرة (${state.memories.count { it.current }})", open["memory"] == true) { open["memory"] = open["memory"] != true } }
+        if (open["memory"] == true) item {
+            Card {
+                Text(
+                    "ما يتذكره الذكاء عنك طويلاً، يستخرجه من محادثاتك مع Gemini أو Claude، أو تطلبه أنت: «تذكّر أن…». " +
+                        "تعليماتك وتفضيلاتك تصله مع كل رسالة. ما تغيّر لا يُمحى، بل يُوسم «قديم».",
+                    color = TextDim, fontSize = 13.sp,
+                )
+                if (state.memories.isEmpty()) Text("لا شيء بعد.", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                app.notes.brain.MemKind.values().forEach { k ->
+                    val list = state.memories.filter { it.kind == k }.sortedByDescending { it.current }
+                    if (list.isEmpty()) return@forEach
+                    Text(k.label, color = Accent2, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                    list.forEach { m ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (if (m.subject.isNotBlank()) "${m.subject}: " else "") + m.text + if (m.current) "" else "  (قديم)",
+                                color = if (m.current) TextMain else TextDim, fontSize = 13.sp, modifier = Modifier.weight(1f),
+                            )
+                            Text("✕", color = TextDim, modifier = Modifier.clip(CircleShape).clickable { state.deleteMemory(m.id) }.padding(8.dp))
+                        }
+                    }
+                }
+            }
+        }
+
         item { SectionTitle("ربط الملاحظات بالذكاء", open["link"] == true) { open["link"] = open["link"] != true } }
         if (open["link"] == true) item {
             Card {

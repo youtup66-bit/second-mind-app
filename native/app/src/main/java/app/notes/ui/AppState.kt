@@ -32,6 +32,10 @@ import app.notes.brain.ChatConnector
 import app.notes.brain.ContextBuilder
 import app.notes.brain.FilesConnector
 import app.notes.brain.EpisodesConnector
+import app.notes.brain.MemKind
+import app.notes.brain.Memory
+import app.notes.brain.MemoryConnector
+import app.notes.brain.MemoryLogic
 import app.notes.brain.ProjectsConnector
 import app.notes.brain.TasksConnector
 import app.notes.data.Project
@@ -66,6 +70,10 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         private set
     var sectionLinks by mutableStateOf(listOf<SectionLink>())
         private set
+    /** الذاكرة طويلة المدى (الحالية والقديمة). */
+    var memories by mutableStateOf(listOf<Memory>())
+        private set
+
     /** المشاريع ومهامها وما رُبط بها. */
     var projects by mutableStateOf(listOf<Project>())
         private set
@@ -194,6 +202,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         allNotes = notes; links = l; sectionLinks = sl; relations = rel
         val (pr, tk, pl) = io { Triple(repo.projects(), repo.tasks(), repo.projectLinks()) }
         projects = pr; tasks = tk; projectLinks = pl
+        memories = io { repo.memories() }
     }
 
     fun newChat() {
@@ -281,6 +290,37 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         runCatching { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(s.trim())?.time ?: 0L }.getOrDefault(0L)
 
     private fun statusAr(s: String) = when (s) { "done" -> "منجزة"; "doing" -> "جارية"; "archived" -> "مؤرشف"; "active" -> "نشط"; else -> "لم تبدأ" }
+
+    // ================= الذاكرة طويلة المدى =================
+
+    /**
+     * بعد كل رد (Gemini أو Claude): يستخرج الذكاء في الخلفية ما يستحق التذكر طويلاً من الحوار،
+     * ويُطبَّق دون تكرار، والمعلومة التي تغيّرت يُعلَّم قديمها «قديماً» ولا يُمحى.
+     */
+    private fun learnLater(cid: Long, userText: String, reply: String) {
+        if (!online || userText.isBlank()) return
+        scope.launch {
+            runCatching {
+                val mems = io { repo.memories() }
+                val dialog = "هو: $userText\nأنت: ${reply.take(3000)}"
+                val current = mems.filter { it.current }
+                val known = if (current.size <= 40) current else {
+                    val keys = Retriever(MemoryLogic.items(current)).search(dialog, System.currentTimeMillis(), limit = 20).map { it.item.key }
+                    current.filter { "mem:${it.id}" in keys }
+                }
+                val raw = engine.extractMemories(MemoryLogic.SYSTEM, MemoryLogic.user(dialog, known)) ?: return@runCatching
+                val plan = MemoryLogic.plan(mems, MemoryLogic.parse(raw))
+                if (plan.add.isEmpty()) return@runCatching
+                io {
+                    val ids = plan.add.map { c -> repo.addMemory(c.kind.id, c.subject, c.text, "conv:$cid") }
+                    plan.outdate.forEach { (oldId, idx) -> repo.outdateMemory(oldId, ids[idx]) }
+                }
+                refresh()
+            }
+        }
+    }
+
+    fun deleteMemory(id: Long) = scope.launch { io { repo.deleteMemory(id) }; refresh() }
 
     // ================= ذاكرة المحادثات =================
 
@@ -450,6 +490,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         val tagged = if (local && section != null) "$body\n\n— حُفظت في ${section.icon} ${section.name}" else body
         messages += io { repo.addMessage(convId, "assistant", tagged) }
         summarizeLater(convId, minNew = 6)
+        learnLater(convId, text, reply)
     }
 
     /** بحث في كل الملاحظات: بالمعنى (إن توفر نموذج الفهم) وبالكلمات معاً، الأقرب أولاً. */
@@ -534,6 +575,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         register(FilesConnector(repo))
         register(SummariesConnector(repo))
         register(EpisodesConnector(repo))
+        register(MemoryConnector(repo))
         val dfmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("ar"))
         register(ProjectsConnector(repo) { dfmt.format(java.util.Date(it)) })
         register(TasksConnector(repo) { dfmt.format(java.util.Date(it)) })
@@ -565,7 +607,8 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                 .search(text, System.currentTimeMillis(), limit = 25, queryVector = qv)
             ContextBuilder.build(items, results, budget = BRAIN_BUDGET) { fmt.format(java.util.Date(it)) }
         }
-        return ctx.stable + Persona.SPLIT + ctx.volatile
+        val standing = MemoryLogic.standing(io { repo.memories() })
+        return ctx.stable + Persona.SPLIT + listOf(standing, ctx.volatile).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 
     /** عدد نتائج البحث بحسب الذكاء: Gemini يتسع لكثير، والنموذج على الهاتف لقليل. */
@@ -856,6 +899,22 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                         null -> if (bp.enabled && Settings.canDrawOverlays(ctx)) FloatingService.start(ctx)
                     }
                     "عُدّلت الكرة العائمة"
+                }
+            }
+            "remember" -> {
+                val text = a["text"].ifBlank { fail("لم يُذكر ما يُتذكر.") }
+                val kind = MemKind.of(a["kind"])
+                Planned("تذكّر (${kind.label}): $text") {
+                    io { repo.addMemory(kind.id, a["subject"], text, "user") }; "سأتذكر ذلك"
+                }
+            }
+            "forget" -> {
+                val q = Arabic.normalize(a["query"].trim())
+                if (q.length < 2) fail("حدّد ما أنساه.")
+                val hits = memories.filter { Arabic.normalize(it.text + " " + it.subject).contains(q) }
+                if (hits.isEmpty()) fail("لا أتذكر شيئاً فيه «${a["query"]}».")
+                Planned("نسيان ${hits.size} من الذكريات (مثل: ${hits.first().text.take(40)})") {
+                    io { hits.forEach { repo.deleteMemory(it.id) } }; "نسيت ${hits.size}"
                 }
             }
             "create_project" -> {

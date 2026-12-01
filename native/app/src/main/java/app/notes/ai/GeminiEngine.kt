@@ -21,6 +21,9 @@ class GeminiEngine(private val key: String, private val model: String) : AiEngin
 
     override fun canRead(a: Attachment) = a.kind != Attachment.Kind.OTHER
 
+    override suspend fun extractMemories(system: String, user: String): String? =
+        generate(system, listOf("user" to user), temperature = 0.0, maxTokens = 2048, json = true).ifBlank { null }
+
     override suspend fun summarizeChat(title: String, transcript: String): String? =
         generate(CHAT_SUMMARY_SYSTEM, listOf("user" to "عنوان المحادثة: $title\n\n${transcript.takeLast(40_000)}"), temperature = 0.2, maxTokens = 2048)
             .ifBlank { null }

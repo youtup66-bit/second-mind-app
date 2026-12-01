@@ -130,3 +130,9 @@ class TasksConnector(private val repo: Repo, private val fmt: (Long) -> String) 
         }
     }
 }
+
+/** الذاكرة طويلة المدى: الحالية والقديمة (موسومة بأنها قديمة وبما حلّ محلها). */
+class MemoryConnector(private val repo: Repo) : DataConnector {
+    override val name = "memory"
+    override suspend fun load(): List<KItem> = MemoryLogic.items(repo.memories())
+}
