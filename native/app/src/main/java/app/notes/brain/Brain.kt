@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 
 /** نوع العنصر في العقل. */
 enum class KType(val label: String) {
-    NOTE("ملاحظة"), CHAT("محادثة"), FILE("ملف"), SUMMARY("ملخص كتاب"), PREF("إعدادات"), OTHER("عنصر"),
+    NOTE("ملاحظة"), EPISODE("ملخص محادثة"), CHAT("محادثة"), FILE("ملف"), SUMMARY("ملخص كتاب"), PREF("إعدادات"), OTHER("عنصر"),
 }
 
 /**
@@ -81,6 +81,8 @@ object TimeFilter {
             return s until s + DAY
         }
         return when {
+            q.contains("قبل يومين") -> (startOfToday - 2 * DAY) until (startOfToday - DAY)
+            q.contains("قبل اسبوع") -> (startOfToday - 9 * DAY) until (startOfToday - 5 * DAY)
             q.contains("امس") || q.contains("البارحه") -> (startOfToday - DAY) until startOfToday
             q.contains("اليوم") -> startOfToday until now + 1
             q.contains("الاسبوع الماضي") -> (startOfToday - 14 * DAY) until (startOfToday - 6 * DAY)

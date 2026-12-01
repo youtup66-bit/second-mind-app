@@ -31,6 +31,7 @@ import app.notes.brain.BrainRegistry
 import app.notes.brain.ChatConnector
 import app.notes.brain.ContextBuilder
 import app.notes.brain.FilesConnector
+import app.notes.brain.EpisodesConnector
 import app.notes.brain.KType
 import app.notes.brain.NotesConnector
 import app.notes.brain.PrefsConnector
@@ -136,6 +137,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         engine = GeminiEngine(models.geminiKey, models.geminiModel)
         models.activePath = GEMINI
         extractPending()
+        summarizePending()
         return true
     }
 
@@ -148,6 +150,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         engine = runCatching { ClaudeEngine(models.claudeKey, models.claudeModel) }.getOrElse { return false }
         models.activePath = CLAUDE
         extractPending()
+        summarizePending()
         return true
     }
 
@@ -179,11 +182,59 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         allNotes = notes; links = l; sectionLinks = sl; relations = rel
     }
 
-    fun newChat() { convId = 0L; messages.clear() }
+    fun newChat() {
+        summarizeLater(convId, minNew = 2)
+        convId = 0L; messages.clear()
+        uiPrefs.edit().remove("last_conv").apply()
+    }
 
     fun openChat(id: Long) = scope.launch {
+        if (convId != id) summarizeLater(convId, minNew = 2)
         val list = io { repo.messages(id) }
         convId = id; messages.clear(); messages.addAll(list)
+        uiPrefs.edit().putLong("last_conv", id).apply()
+    }
+
+    /** عند فتح التطبيق: العودة إلى آخر محادثة لتكملها. */
+    fun restoreLastChat() {
+        val id = uiPrefs.getLong("last_conv", 0L)
+        if (id > 0L && convId == 0L) openChat(id)
+    }
+
+    // ================= ذاكرة المحادثات =================
+
+    private val summarizing = HashSet<Long>()
+
+    /** يلخّص المحادثة إن زادت رسائلها منذ آخر تلخيص [minNew] رسالة فأكثر. */
+    private suspend fun summarizeNow(cid: Long, minNew: Int) {
+        if (cid == 0L || engine is BasicEngine || !summarizing.add(cid)) return
+        try {
+            val conv = io { repo.conversations().firstOrNull { it.id == cid } } ?: return
+            val msgs = io { repo.messages(cid) }
+            if (msgs.size < 2 || msgs.size - conv.summaryCount < minNew) return
+            val transcript = msgs.joinToString("\n") { (if (it.role == "user") "هو: " else "أنت: ") + it.text.take(3000) }
+            val s = runCatching { engine.summarizeChat(conv.title, transcript) }.getOrNull() ?: return
+            io { repo.setConvSummary(cid, s, msgs.size) }
+            refresh()
+        } finally {
+            summarizing.remove(cid)
+        }
+    }
+
+    private fun summarizeLater(cid: Long, minNew: Int) {
+        if (cid == 0L || engine is BasicEngine) return
+        scope.launch { summarizeNow(cid, minNew) }
+    }
+
+    private var summaryJob: Job? = null
+
+    /** يلخّص في الخلفية المحادثات السابقة التي لا ملخص لها (حتى ٣٠ محادثة). */
+    fun summarizePending() {
+        if (summaryJob?.isActive == true || engine is BasicEngine) return
+        summaryJob = scope.launch {
+            val todo = io { repo.conversations() }.filter { it.id != convId && it.summary.isBlank() }.take(30)
+            for (c in todo) summarizeNow(c.id, minNew = 2)
+        }
     }
 
     fun send(raw: String, files: List<Attachment> = emptyList()) {
@@ -193,7 +244,10 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         scope.launch {
             try {
                 val shown = if (files.isEmpty()) text else (text + "\n📎 " + files.joinToString("، ") { it.name }).trim()
-                if (convId == 0L) convId = io { repo.newConversation(shown.take(40)) }
+                if (convId == 0L) {
+                    convId = io { repo.newConversation(shown.take(40)) }
+                    uiPrefs.edit().putLong("last_conv", convId).apply()
+                }
                 val id = convId
                 val userMsg = io { repo.addMessage(id, "user", shown) }
                 messages += userMsg
@@ -314,6 +368,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         val body = if (prefix.isEmpty()) reply else "$prefix\n\n$reply"
         val tagged = if (local && section != null) "$body\n\n— حُفظت في ${section.icon} ${section.name}" else body
         messages += io { repo.addMessage(convId, "assistant", tagged) }
+        summarizeLater(convId, minNew = 6)
     }
 
     /** بحث في كل الملاحظات: بالمعنى (إن توفر نموذج الفهم) وبالكلمات معاً، الأقرب أولاً. */
@@ -397,6 +452,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         register(ChatConnector(repo))
         register(FilesConnector(repo))
         register(SummariesConnector(repo))
+        register(EpisodesConnector(repo))
         register(PrefsConnector { describeApp() })
     }
 

@@ -222,12 +222,22 @@ fun ChatScreen(state: AppState, onModels: () -> Unit) {
                 if (state.conversations.isEmpty()) Text("لا محادثات بعد", color = TextDim)
                 else LazyColumn(Modifier.height(360.dp)) {
                     items(state.conversations, key = { it.id }) { c ->
-                        Text(
-                            c.title, color = TextMain, maxLines = 1,
-                            modifier = Modifier.fillMaxWidth()
+                        // العنوان والتاريخ وسطر من الملخص؛ الضغط يفتحها لتكملها
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                 .clickable { state.openChat(c.id); showHistory = false }
-                                .padding(vertical = 12.dp),
-                        )
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(c.title, color = TextMain, maxLines = 1, modifier = Modifier.weight(1f))
+                                Text(historyFmt.format(java.util.Date(c.time)), color = TextDim, fontSize = 11.sp)
+                            }
+                            if (c.summary.isNotBlank()) Text(
+                                c.summary.lines().firstOrNull { it.trim().startsWith("-") }?.trim()?.removePrefix("-")?.trim()
+                                    ?: c.summary.take(80),
+                                color = TextDim, fontSize = 12.sp, maxLines = 2,
+                            )
+                        }
                     }
                 }
             },
@@ -302,3 +312,5 @@ private fun MessageRow(
         }
     }
 }
+
+private val historyFmt = java.text.SimpleDateFormat("d MMM", java.util.Locale("ar"))

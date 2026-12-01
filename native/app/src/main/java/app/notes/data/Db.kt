@@ -32,15 +32,19 @@ data class FileRow(
     val path: String, val content: String?, val time: Long,
 )
 
-data class Conversation(val id: Long, val title: String, val time: Long)
+data class Conversation(
+    val id: Long, val title: String, val time: Long,
+    /** ملخص المحادثة (مواضيع، قرارات، حلول، مهام، أسئلة معلّقة) وعدد رسائلها وقت التلخيص. */
+    val summary: String = "", val summaryCount: Int = 0,
+)
 
 /** كل البيانات محفوظة على الهاتف فقط في قاعدة SQLite. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 6) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 7) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sections(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, keywords TEXT, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0, parent_id INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, section_id INTEGER, conv_id INTEGER, time INTEGER)")
-        db.execSQL("CREATE TABLE conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, time INTEGER)")
+        db.execSQL("CREATE TABLE conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, time INTEGER, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0)")
         db.execSQL(EMBED_TABLE)
         db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE)
         db.execSQL(FILES_TABLE)
@@ -61,6 +65,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 6) {
         if (oldVersion < 4) db.execSQL("ALTER TABLE sections ADD COLUMN parent_id INTEGER DEFAULT 0")
         if (oldVersion < 5) { db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE) }
         if (oldVersion < 6) db.execSQL(FILES_TABLE)
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE conversations ADD COLUMN summary TEXT DEFAULT ''")
+            db.execSQL("ALTER TABLE conversations ADD COLUMN summary_count INTEGER DEFAULT 0")
+        }
     }
 
     companion object {
@@ -251,10 +259,14 @@ class Repo(private val helper: Db) {
         put("title", title); put("time", System.currentTimeMillis())
     })
 
+    fun setConvSummary(id: Long, summary: String, count: Int) {
+        db.update("conversations", ContentValues().apply { put("summary", summary); put("summary_count", count) }, "id = ?", arrayOf(id.toString()))
+    }
+
     fun conversations(): List<Conversation> {
         val out = mutableListOf<Conversation>()
-        db.rawQuery("SELECT id, title, time FROM conversations ORDER BY time DESC", null).use { c ->
-            while (c.moveToNext()) out += Conversation(c.getLong(0), c.getString(1), c.getLong(2))
+        db.rawQuery("SELECT id, title, time, summary, summary_count FROM conversations ORDER BY time DESC", null).use { c ->
+            while (c.moveToNext()) out += Conversation(c.getLong(0), c.getString(1), c.getLong(2), c.getString(3) ?: "", c.getInt(4))
         }
         return out
     }

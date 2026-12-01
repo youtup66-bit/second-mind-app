@@ -77,3 +77,11 @@ class PrefsConnector(private val describe: () -> String) : DataConnector {
     override val name = "prefs"
     override suspend fun load(): List<KItem> = listOf(KItem("prefs", KType.PREF, "حال التطبيق", describe(), System.currentTimeMillis()))
 }
+
+/** ذاكرة المحادثات: ملخص كل محادثة (مواضيع، قرارات، حلول، مهام)، مرتبط برسائلها. */
+class EpisodesConnector(private val repo: Repo) : DataConnector {
+    override val name = "episodes"
+    override suspend fun load(): List<KItem> = repo.conversations().filter { it.summary.isNotBlank() }.map { c ->
+        KItem("convsum:${c.id}", KType.EPISODE, c.title, c.summary, c.time, setOf("conv:${c.id}"))
+    }
+}

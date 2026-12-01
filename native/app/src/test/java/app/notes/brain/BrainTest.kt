@@ -124,4 +124,45 @@ class BrainTest {
         assertEquals(2, items.size)
         assertEquals("project:1", Retriever(items).search("متى تجديد المطبخ؟", now).first().item.key)
     }
+
+    // ===== المرحلة ٢: ذاكرة المحادثات =====
+
+    /** «ما الحل الذي اقترحته للطابعة؟» يجد ملخص تلك المحادثة، ثم رسائلها عبر الرابط. */
+    @Test fun episodeSummaryLeadsToConversation() {
+        val items = listOf(
+            KItem("convsum:5", KType.EPISODE, "مشكلة الطابعة", "- الحلول والاقتراحات: إعادة تثبيت التعريف وتغيير الكابل", now - 4 * day, setOf("conv:5")),
+            chat(1, "هو: الجهاز لا يطبع شيئاً\nأنت: جرّب إعادة تثبيت التعريف", ageDays = 4.0, conv = 5),
+            chat(2, "هو: ما أفضل وقت للرياضة؟\nأنت: الصباح", ageDays = 2.0, conv = 6),
+        )
+        val r = Retriever(items).search("ما الحل الذي اقترحته للطابعة؟", now)
+        assertEquals("convsum:5", r.first().item.key)
+        assertTrue(r.any { it.item.key == "msg:1" })
+        assertFalse(r.any { it.item.key == "msg:2" })
+    }
+
+    /** «واصل خطتنا السابقة» يجد ملخص المحادثة التي فيها الخطة. */
+    @Test fun continuePreviousPlan() {
+        val items = listOf(
+            KItem("convsum:1", KType.EPISODE, "خطة التسويق", "- القرارات: نبدأ بحملة على إنستغرام\n- المهام المتفق عليها: تصميم ٣ منشورات", now - 10 * day, setOf("conv:1")),
+            KItem("convsum:2", KType.EPISODE, "وصفة كيك", "- المواضيع: مقادير الكيك", now - day, setOf("conv:2")),
+        )
+        assertEquals("convsum:1", Retriever(items).search("لنكمل خطة التسويق السابقة", now).first().item.key)
+    }
+
+    /** الأزمنة: «قبل يومين» و«قبل أسبوع». */
+    @Test fun moreTimePhrases() {
+        val two = TimeFilter.parse("ماذا قلنا قبل يومين؟", now)!!
+        assertTrue(now - 2 * day in two)
+        assertFalse(now - 4 * day in two)
+        val week = TimeFilter.parse("ماذا ناقشنا قبل أسبوع؟", now)!!
+        assertTrue(now - 7 * day in week)
+        assertFalse(now - day in week)
+    }
+
+    /** ملخصات المحادثات تظهر في السياق المعطى للذكاء. */
+    @Test fun episodesAppearInContext() {
+        val items = listOf(KItem("convsum:1", KType.EPISODE, "خطة التسويق", "- القرارات: حملة إنستغرام", now))
+        val c = ContextBuilder.build(items, emptyList(), budget = 10_000, fmt)
+        assertTrue(c.stable.contains("ملخص محادثة") && c.stable.contains("حملة إنستغرام"))
+    }
 }

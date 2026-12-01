@@ -43,6 +43,9 @@ fun App(repo: Repo) {
     var openBook by remember { mutableStateOf<Section?>(null) }
     var openNote by remember { mutableStateOf<Long?>(null) }
 
+    // العودة إلى آخر محادثة عند فتح التطبيق
+    LaunchedEffect(Unit) { state.restoreLastChat() }
+
     // أمر «افتح كتاب…» من المحادثة
     LaunchedEffect(state.openBookRequest) {
         val id = state.openBookRequest ?: return@LaunchedEffect
