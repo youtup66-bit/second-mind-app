@@ -1,4 +1,4 @@
-# نسخ احتياطي لبيانات خادم عقلي الثاني (server\data).
+﻿# نسخ احتياطي لبيانات خادم عقلي الثاني (server\data).
 # الاستعمال:   powershell -ExecutionPolicy Bypass -File server\backup.ps1
 #              powershell -ExecutionPolicy Bypass -File server\backup.ps1 -Dest "E:\aqli-backups"
 # يحفظ نسخة بالتاريخ والوقت في مجلد الوجهة، ويحتفظ بآخر عدد من النسخ فقط (الافتراضي 30).
