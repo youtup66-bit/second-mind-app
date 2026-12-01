@@ -126,6 +126,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         (engine as? LocalEngine)?.close()
         engine = GeminiEngine(models.geminiKey, models.geminiModel)
         models.activePath = GEMINI
+        extractPending()
         return true
     }
 
@@ -137,6 +138,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         (engine as? LocalEngine)?.close()
         engine = runCatching { ClaudeEngine(models.claudeKey, models.claudeModel) }.getOrElse { return false }
         models.activePath = CLAUDE
+        extractPending()
         return true
     }
 
@@ -184,9 +186,10 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                 val shown = if (files.isEmpty()) text else (text + "\n📎 " + files.joinToString("، ") { it.name }).trim()
                 if (convId == 0L) convId = io { repo.newConversation(shown.take(40)) }
                 val id = convId
-                messages += io { repo.addMessage(id, "user", shown) }
-                // رسالة بمرفقات: يقرأها الذكاء مباشرة (بلا أوامر ولا بحث)
-                if (files.isNotEmpty()) { answerFiles(id, text, shown, files); return@launch }
+                val userMsg = io { repo.addMessage(id, "user", shown) }
+                messages += userMsg
+                // رسالة بمرفقات: تُحفظ الملفات، ويقرأها الذكاء مباشرة (بلا أوامر ولا بحث)
+                if (files.isNotEmpty()) { answerFiles(id, text, shown, files, userMsg.id); return@launch }
                 // أمر للتطبيق؟ يُعرض للموافقة ولا يُحفظ ملاحظة
                 if (engine !is BasicEngine && ActionPlanner.looksLikeCommand(text)) {
                     status = "يفهم طلبك…"
@@ -248,7 +251,16 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
 
     /** رد الذكاء وحفظه في المحادثة. */
     /** رد على رسالة فيها ملفات: ما يقرؤه الذكاء الحالي يُرسل إليه، وما لا يقرؤه يُذكر بوضوح. */
-    private suspend fun answerFiles(convId: Long, text: String, shown: String, files: List<Attachment>) {
+    private suspend fun answerFiles(convId: Long, text: String, shown: String, files: List<Attachment>, msgId: Long) {
+        // حفظ الملفات على الهاتف مع محتواها النصي إن وُجد (والصور وPDF يُستخرج محتواها بعد الرد)
+        io {
+            val dir = java.io.File(models.ctx.filesDir, "attachments").apply { mkdirs() }
+            files.forEach { a ->
+                val f = java.io.File(dir, "${System.currentTimeMillis()}_${a.name.replace(Regex("[/\\\\:]"), "_")}")
+                f.writeBytes(a.bytes)
+                repo.addFile(msgId, convId, a.name, a.mime, f.absolutePath, a.text)
+            }
+        }
         val usable = files.filter { engine.canRead(it) }
         val skipped = files - usable.toSet()
         // حفظها ملاحظة (مع نص المستندات) إن كان «حفظ» مفعّلاً
@@ -269,7 +281,11 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
             return
         }
         status = "يقرأ ${usable.size} ملف…"
-        answer(convId, text.ifBlank { "اقرأ المرفق وأخبرني بما فيه باختصار." }, section, emptyList(), "", usable, prefix = warning)
+        answer(
+            convId, text.ifBlank { "اقرأ المرفق وأخبرني بما فيه باختصار." }, section, emptyList(),
+            if (online) mind(text, convId) else "", usable, prefix = warning,
+        )
+        extractPending()
     }
 
     private suspend fun answer(
@@ -343,6 +359,27 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         }
     }
 
+    private var extractJob: Job? = null
+
+    /**
+     * يستخرج في الخلفية محتوى الملفات المحفوظة التي لم يُستخرج محتواها بعد (صور، PDF، صوت)،
+     * ليصير جزءاً من عقله يراه الذكاء في كل رد ولو تغيّر الذكاء أو حُذف الملف.
+     */
+    fun extractPending() {
+        if (extractJob?.isActive == true) return
+        extractJob = scope.launch {
+            val todo = io { repo.files().filter { it.content == null } }
+            for (row in todo) {
+                val f = java.io.File(row.path)
+                if (!f.exists()) continue
+                val a = Attachment(row.name, row.mime, io { f.readBytes() }, null)
+                if (!engine.canRead(a)) continue
+                val content = runCatching { engine.extract(a) }.getOrNull() ?: continue
+                io { repo.setFileContent(row.id, content) }
+            }
+        }
+    }
+
     /**
      * عقله كاملاً للذكاء على الإنترنت مع كل رسالة: كل الملاحظات بترتيبها الزمني (جزء ثابت يُخزَّن مؤقتاً)،
      * ثم ما يخص الرسالة الحالية: أعداد الأقسام، وأقرب الملاحظات لكلامه، ومقتطفات من محادثاته السابقة.
@@ -363,17 +400,46 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         var size = lines.sumOf { it.length + 1 }
         var dropped = 0
         while (size > limit && kept.isNotEmpty()) { size -= kept.first().length + 1; kept = kept.drop(1); dropped++ }
+        val files = io { repo.files() }
+        val rel = io { repo.relations() }
+        val byId = notes.associateBy { it.id }
         val stable = buildString {
             if (notes.isEmpty()) append("(لا ملاحظات محفوظة بعد)")
             if (dropped > 0) append("(…و$dropped ملاحظة أقدم لم تتسع)\n")
             kept.forEach { append(it).append('\n') }
+
+            // الملفات التي أرفقها ومحتواها المستخرج
+            if (files.isNotEmpty()) {
+                append("\n=== ملفاته المرفقة ومحتواها (الأقدم أولاً) ===\n")
+                files.forEach { f ->
+                    append("--- «${f.name}» (${fmt.format(java.util.Date(f.time))}) ---\n")
+                    append(f.content?.take(12_000) ?: "(لم يُستخرج محتواه بعد)").append('\n')
+                }
+            }
+
+            // ملخصات الكتب (الأقسام)
+            val summaries = all.filter { it.summary.isNotBlank() }
+            if (summaries.isNotEmpty()) {
+                append("\n=== ملخصات كتبه (أقسامه) ===\n")
+                summaries.forEach { append("- ${it.path(all)}: ${clean(it.summary)}\n") }
+            }
+
+            // الروابط بين الملاحظات وأسبابها
+            if (rel.isNotEmpty()) {
+                append("\n=== روابط بين ملاحظاته (وسببها) ===\n")
+                rel.take(400).forEach { r ->
+                    val a = byId[r.a]?.let { clean(it.text).take(60) } ?: return@forEach
+                    val b = byId[r.b]?.let { clean(it.text).take(60) } ?: return@forEach
+                    append("- «$a» ↔ «$b»: ${r.why}\n")
+                }
+            }
         }
 
         // الجزء المتغير
         val found = searchNotes(text, 8)
-        val past = io { repo.messagesOutside(currentConv, 400) }
-        val related = Recall.find(past.map { Note(it.id, it.text, 0, it.convId, it.time) }, text, 6).map { n -> past.first { it.id == n.id } }
-        val pastShown = (related + past.take(8)).distinctBy { it.id }.sortedByDescending { it.id }
+        val past = io { repo.messagesOutside(currentConv, 600) }
+        val related = Recall.find(past.map { Note(it.id, it.text, 0, it.convId, it.time) }, text, 10).map { n -> past.first { it.id == n.id } }
+        val pastShown = (related + past.take(20)).distinctBy { it.id }.sortedByDescending { it.id }
         val volatile = buildString {
             append("عدد ملاحظاته: ${notes.size}. الأقسام وعدد ملاحظاتها: ")
             append(all.joinToString("، ") { "${it.path(all)} (${it.count})" }).append('\n')
@@ -387,7 +453,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                 for (m in pastShown) {
                     val line = "- (${fmt.format(java.util.Date(m.time))}) ${if (m.role == "user") "هو" else "أنت"}: ${clean(m.text).take(220)}\n"
                     n += line.length
-                    if (n > 4000) break
+                    if (n > 8000) break
                     append(line)
                 }
             }

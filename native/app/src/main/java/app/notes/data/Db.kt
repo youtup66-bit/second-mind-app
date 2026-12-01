@@ -26,10 +26,16 @@ fun Section.path(all: List<Section>): String {
 }
 data class Note(val id: Long, val text: String, val sectionId: Long, val convId: Long, val time: Long)
 data class Msg(val id: Long, val convId: Long, val role: String, val text: String, val time: Long)
+/** ملف أرفقه المستخدم، ومحتواه المستخرج (null إن لم يُستخرج بعد). */
+data class FileRow(
+    val id: Long, val msgId: Long, val convId: Long, val name: String, val mime: String,
+    val path: String, val content: String?, val time: Long,
+)
+
 data class Conversation(val id: Long, val title: String, val time: Long)
 
 /** كل البيانات محفوظة على الهاتف فقط في قاعدة SQLite. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 5) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sections(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, keywords TEXT, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0, parent_id INTEGER DEFAULT 0)")
@@ -37,6 +43,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 5) {
         db.execSQL("CREATE TABLE conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, time INTEGER)")
         db.execSQL(EMBED_TABLE)
         db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE)
+        db.execSQL(FILES_TABLE)
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER, role TEXT, text TEXT, time INTEGER)")
         DEFAULT_SECTIONS.forEach { (name, icon, kw) ->
             db.insert("sections", null, ContentValues().apply {
@@ -53,6 +60,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 5) {
         if (oldVersion < 3) db.execSQL(EMBED_TABLE)
         if (oldVersion < 4) db.execSQL("ALTER TABLE sections ADD COLUMN parent_id INTEGER DEFAULT 0")
         if (oldVersion < 5) { db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE) }
+        if (oldVersion < 6) db.execSQL(FILES_TABLE)
     }
 
     companion object {
@@ -65,6 +73,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 5) {
 
         /** بصمة المعنى لكل ملاحظة (متجه أرقام). */
         /** علاقات أكدها الذكاء بين الملاحظات، مع سببها (a < b دائماً). */
+        /** الملفات المرفقة: تُحفظ على الهاتف، ومعها محتواها المستخرج (نص، جداول، وصف الصور). */
+        const val FILES_TABLE = "CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, conv_id INTEGER, name TEXT, mime TEXT, path TEXT, content TEXT, time INTEGER)"
         const val RELATIONS_TABLE = "CREATE TABLE relations(a INTEGER, b INTEGER, why TEXT, time INTEGER, PRIMARY KEY(a, b))"
         /** ملاحظات فحصها الذكاء بحثاً عن روابط. */
         const val LINKED_TABLE = "CREATE TABLE linked(note_id INTEGER PRIMARY KEY)"
@@ -256,6 +266,28 @@ class Repo(private val helper: Db) {
         })
         db.update("conversations", ContentValues().apply { put("time", time) }, "id = ?", arrayOf(convId.toString()))
         return Msg(id, convId, role, text, time)
+    }
+
+    // ---- الملفات المرفقة ----
+    fun addFile(msgId: Long, convId: Long, name: String, mime: String, path: String, content: String?): Long =
+        db.insert("files", null, ContentValues().apply {
+            put("msg_id", msgId); put("conv_id", convId); put("name", name); put("mime", mime)
+            put("path", path); put("content", content); put("time", System.currentTimeMillis())
+        })
+
+    fun setFileContent(id: Long, content: String) {
+        db.update("files", ContentValues().apply { put("content", content) }, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun files(): List<FileRow> {
+        val out = mutableListOf<FileRow>()
+        db.rawQuery("SELECT id, msg_id, conv_id, name, mime, path, content, time FROM files ORDER BY id", null).use { c ->
+            while (c.moveToNext()) out += FileRow(
+                c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3) ?: "", c.getString(4) ?: "",
+                c.getString(5) ?: "", if (c.isNull(6)) null else c.getString(6), c.getLong(7),
+            )
+        }
+        return out
     }
 
     /** رسائل المحادثات الأخرى (الأحدث أولاً)، ليتذكر الذكاء ما دار سابقاً. */

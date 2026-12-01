@@ -21,6 +21,10 @@ class GeminiEngine(private val key: String, private val model: String) : AiEngin
 
     override fun canRead(a: Attachment) = a.kind != Attachment.Kind.OTHER
 
+    override suspend fun extract(a: Attachment): String? =
+        generate(EXTRACT_SYSTEM, listOf("user" to "استخرج محتوى الملف «${a.name}»."), temperature = 0.0, maxTokens = 8192, attachments = listOf(a))
+            .ifBlank { null }
+
     override suspend fun reply(
         history: List<Msg>, memory: List<Note>, input: String, section: Section?, overview: String, attachments: List<Attachment>,
     ): String {
