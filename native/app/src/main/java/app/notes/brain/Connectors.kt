@@ -85,3 +85,48 @@ class EpisodesConnector(private val repo: Repo) : DataConnector {
         KItem("convsum:${c.id}", KType.EPISODE, c.title, c.summary, c.time, setOf("conv:${c.id}"))
     }
 }
+
+private fun statusLabel(s: String) = when (s) {
+    "done" -> "منجزة"; "doing" -> "جارية"; "archived" -> "مؤرشف"; "active" -> "نشط"; else -> "لم تبدأ"
+}
+
+/** المشاريع: وصفها وحالتها ونسبة إنجازها ومهامها المفتوحة، ومرتبطة بما رُبط بها. */
+class ProjectsConnector(private val repo: Repo, private val fmt: (Long) -> String) : DataConnector {
+    override val name = "projects"
+    override suspend fun load(): List<KItem> {
+        val tasks = repo.tasks()
+        val links = repo.projectLinks()
+        return repo.projects().map { p ->
+            val mine = tasks.filter { it.projectId == p.id }
+            val done = mine.count { it.status == "done" }
+            val open = mine.filter { it.status != "done" }
+            val text = buildString {
+                if (p.description.isNotBlank()) append(p.description).append('\n')
+                append("الحالة: ${statusLabel(p.status)}. المهام: $done من ${mine.size} منجزة.")
+                if (open.isNotEmpty()) append(" المفتوحة: ").append(open.joinToString("، ") { t ->
+                    t.title + (if (t.due > 0) " (موعدها ${fmt(t.due)})" else "") + (if (t.status == "doing") " [جارية]" else "")
+                })
+            }
+            KItem("project:${p.id}", KType.PROJECT, p.name, text, p.updated,
+                links = (links[p.id].orEmpty() + mine.map { "task:${it.id}" }).toSet())
+        }
+    }
+}
+
+/** المهام: عنوانها وحالتها وموعدها ومشروعها. */
+class TasksConnector(private val repo: Repo, private val fmt: (Long) -> String) : DataConnector {
+    override val name = "tasks"
+    override suspend fun load(): List<KItem> {
+        val projects = repo.projects().associateBy { it.id }
+        return repo.tasks().map { t ->
+            val p = projects[t.projectId]
+            val text = buildString {
+                append(t.title).append(" — ").append(statusLabel(t.status))
+                if (t.due > 0) append("، موعدها ${fmt(t.due)}")
+                if (p != null) append("، ضمن مشروع «${p.name}»")
+            }
+            KItem("task:${t.id}", KType.TASK, p?.name ?: "مهمة مستقلة", text, t.updated,
+                links = if (p != null) setOf("project:${p.id}") else emptySet())
+        }
+    }
+}

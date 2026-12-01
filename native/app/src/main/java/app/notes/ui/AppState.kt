@@ -32,6 +32,10 @@ import app.notes.brain.ChatConnector
 import app.notes.brain.ContextBuilder
 import app.notes.brain.FilesConnector
 import app.notes.brain.EpisodesConnector
+import app.notes.brain.ProjectsConnector
+import app.notes.brain.TasksConnector
+import app.notes.data.Project
+import app.notes.data.Task
 import app.notes.brain.KType
 import app.notes.brain.NotesConnector
 import app.notes.brain.PrefsConnector
@@ -62,6 +66,14 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         private set
     var sectionLinks by mutableStateOf(listOf<SectionLink>())
         private set
+    /** المشاريع ومهامها وما رُبط بها. */
+    var projects by mutableStateOf(listOf<Project>())
+        private set
+    var tasks by mutableStateOf(listOf<Task>())
+        private set
+    var projectLinks by mutableStateOf(mapOf<Long, List<String>>())
+        private set
+
     /** علاقات أكدها الذكاء بين الملاحظات (مع السبب). */
     var relations by mutableStateOf(listOf<Relation>())
         private set
@@ -180,6 +192,8 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         val l = rel.map { SuggestedLink(it.a, it.b, listOf(it.why)) }
         val sl = withContext(Dispatchers.Default) { Links.bySection(l, notes) }
         allNotes = notes; links = l; sectionLinks = sl; relations = rel
+        val (pr, tk, pl) = io { Triple(repo.projects(), repo.tasks(), repo.projectLinks()) }
+        projects = pr; tasks = tk; projectLinks = pl
     }
 
     fun newChat() {
@@ -200,6 +214,73 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         val id = uiPrefs.getLong("last_conv", 0L)
         if (id > 0L && convId == 0L) openChat(id)
     }
+
+    // ================= المشاريع والمهام =================
+
+    fun addProject(name: String, description: String) = scope.launch {
+        if (name.isNotBlank()) io { repo.addProject(name.trim(), description.trim()) }
+        refresh()
+    }
+
+    fun setProjectStatus(id: Long, status: String) = scope.launch { io { repo.updateProject(id, status = status) }; refresh() }
+
+    fun addTask(title: String, projectId: Long, due: Long = 0L) = scope.launch {
+        if (title.isNotBlank()) io { repo.addTask(title.trim(), projectId, due) }
+        refresh()
+    }
+
+    /** إنجاز المهمة أو إعادتها (بضغطة). */
+    fun toggleTask(t: Task) = scope.launch {
+        io { repo.setTaskStatus(t.id, if (t.status == "done") "todo" else "done") }
+        refresh()
+    }
+
+    fun deleteTask(id: Long) = scope.launch { io { repo.deleteTask(id) }; refresh() }
+
+    fun unlinkFromProject(projectId: Long, key: String) = scope.launch { io { repo.unlinkFromProject(projectId, key) }; refresh() }
+
+    /** وصف عنصر مربوط بمشروع (للعرض): ملاحظة، أو محادثة، أو ملف. */
+    fun describeLink(key: String): String {
+        val id = key.substringAfter(':').toLongOrNull() ?: return key
+        return when {
+            key.startsWith("note:") -> allNotes.firstOrNull { it.id == id }?.let { "📝 ${it.text.take(60)}" } ?: "📝 ملاحظة محذوفة"
+            key.startsWith("conv:") -> conversations.firstOrNull { it.id == id }?.let { "💬 ${it.title}" } ?: "💬 محادثة"
+            key.startsWith("file:") -> "📎 ملف"
+            else -> key
+        }
+    }
+
+    /** المشاريع والمهام المفتوحة كما يراها منفّذ الأوامر. */
+    private fun planContext(): String = buildString {
+        if (projects.isNotEmpty()) {
+            append("المشاريع الحالية:\n")
+            projects.forEach { append("- ${it.name} (${it.status})\n") }
+        }
+        val open = tasks.filter { it.status != "done" }
+        if (open.isNotEmpty()) {
+            append("المهام المفتوحة:\n")
+            open.take(40).forEach { t -> append("- ${t.title}${projects.firstOrNull { it.id == t.projectId }?.let { " [${it.name}]" } ?: ""}\n") }
+        }
+    }
+
+    private fun findProject(name: String): Project? {
+        val q = Arabic.normalize(name.trim()).removePrefix("مشروع ").trim()
+        if (q.isEmpty()) return null
+        fun n(p: Project) = Arabic.normalize(p.name)
+        return projects.firstOrNull { n(it) == q } ?: projects.firstOrNull { n(it).contains(q) || q.contains(n(it)) }
+    }
+
+    private fun findTask(words: String): Task? {
+        val q = Arabic.normalize(words.trim()).removePrefix("مهمه ").trim()
+        if (q.isEmpty()) return null
+        val cands = tasks.filter { Arabic.normalize(it.title).let { t -> t.contains(q) || q.contains(t) || (q.removePrefix("ال").length >= 2 && t.contains(q.removePrefix("ال"))) } }
+        return cands.firstOrNull { it.status != "done" } ?: cands.firstOrNull()
+    }
+
+    private fun parseDue(s: String): Long =
+        runCatching { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(s.trim())?.time ?: 0L }.getOrDefault(0L)
+
+    private fun statusAr(s: String) = when (s) { "done" -> "منجزة"; "doing" -> "جارية"; "archived" -> "مؤرشف"; "active" -> "نشط"; else -> "لم تبدأ" }
 
     // ================= ذاكرة المحادثات =================
 
@@ -256,7 +337,7 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                 // أمر للتطبيق؟ يُعرض للموافقة ولا يُحفظ ملاحظة
                 if (engine !is BasicEngine && ActionPlanner.looksLikeCommand(text)) {
                     status = "يفهم طلبك…"
-                    val acts = runCatching { engine.plan(text, sections) }.getOrDefault(emptyList())
+                    val acts = runCatching { engine.plan(text, sections, planContext()) }.getOrDefault(emptyList())
                     if (acts.isNotEmpty()) { proposeActions(id, acts); return@launch }
                 }
                 // سؤال عن ملاحظاته؟ يُجاب من محتويات عقله ولا يُحفظ ملاحظةً جديدة
@@ -453,6 +534,9 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
         register(FilesConnector(repo))
         register(SummariesConnector(repo))
         register(EpisodesConnector(repo))
+        val dfmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("ar"))
+        register(ProjectsConnector(repo) { dfmt.format(java.util.Date(it)) })
+        register(TasksConnector(repo) { dfmt.format(java.util.Date(it)) })
         register(PrefsConnector { describeApp() })
     }
 
@@ -774,9 +858,57 @@ class AppState(private val repo: Repo, val models: ModelManager, private val sco
                     "عُدّلت الكرة العائمة"
                 }
             }
+            "create_project" -> {
+                val name = a["name"].ifBlank { fail("لم يُذكر اسم المشروع.") }
+                if (findProject(name)?.let { Arabic.normalize(it.name) == Arabic.normalize(name) } == true) fail("يوجد مشروع اسمه «$name».")
+                Planned("إنشاء مشروع «$name»" + (a["description"].takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")) {
+                    io { repo.addProject(name, a["description"]) }; "أُنشئ مشروع «$name»"
+                }
+            }
+            "add_task" -> {
+                val title = a["title"].ifBlank { fail("لم يُذكر عنوان المهمة.") }
+                // المشروع قد يُنشأ في الأمر نفسه، فيُبحث عنه عند التنفيذ
+                val pname = a["project"]
+                val due = parseDue(a["due"])
+                val dueTxt = if (due > 0) " موعدها ${java.text.SimpleDateFormat("d MMM", java.util.Locale("ar")).format(java.util.Date(due))}" else ""
+                Planned("إضافة مهمة «$title»" + (if (pname.isNotBlank()) " إلى مشروع «$pname»" else " (مستقلة)") + dueTxt) {
+                    val pid = if (pname.isBlank()) 0L else (io { repo.projects() }.firstOrNull { p ->
+                        Arabic.normalize(p.name).let { n -> n == Arabic.normalize(pname) || n.contains(Arabic.normalize(pname)) || Arabic.normalize(pname).contains(n) }
+                    }?.id ?: fail("لم أجد مشروعاً اسمه «$pname»."))
+                    io { repo.addTask(title, pid, due) }; "أُضيفت مهمة «$title»"
+                }
+            }
+            "set_task_status" -> {
+                val t = findTask(a["task"]) ?: fail("لم أجد مهمة فيها «${a["task"]}».")
+                val st = a["status"].lowercase().takeIf { it in setOf("todo", "doing", "done") } ?: "done"
+                Planned("جعل مهمة «${t.title}» ${statusAr(st)}") { io { repo.setTaskStatus(t.id, st) }; "صارت مهمة «${t.title}» ${statusAr(st)}" }
+            }
+            "set_project_status" -> {
+                val p = findProject(a["project"]) ?: fail("لم أجد مشروعاً اسمه «${a["project"]}».")
+                val st = a["status"].lowercase().takeIf { it in setOf("active", "done", "archived") } ?: "done"
+                Planned("جعل مشروع «${p.name}» ${statusAr(st)}") { io { repo.updateProject(p.id, status = st) }; "صار مشروع «${p.name}» ${statusAr(st)}" }
+            }
+            "link_to_project" -> {
+                val p = findProject(a["project"]) ?: fail("لم أجد مشروعاً اسمه «${a["project"]}».")
+                if (a["what"].lowercase().startsWith("conv")) {
+                    val cid = convId.takeIf { it != 0L } ?: fail("لا توجد محادثة حالية لربطها.")
+                    Planned("ربط هذه المحادثة بمشروع «${p.name}»") { io { repo.linkToProject(p.id, "conv:$cid") }; "رُبطت المحادثة بمشروع «${p.name}»" }
+                } else {
+                    val q = a["query"].ifBlank { fail("حدّد كلمة في الملاحظات التي تُربط.") }
+                    val ns = matchNotes(q, notes)
+                    if (ns.isEmpty()) fail("لم أجد ملاحظات فيها «$q».")
+                    Planned("ربط ${ns.size} ملاحظة فيها «$q» بمشروع «${p.name}»") {
+                        io { ns.forEach { repo.linkToProject(p.id, "note:${it.id}") } }; "رُبطت ${ns.size} ملاحظة بمشروع «${p.name}»"
+                    }
+                }
+            }
             "switch_ai" -> {
                 val t = Arabic.normalize(a["target"])
                 when {
+                    t.contains("claude") || t.contains("كلود") -> {
+                        if (models.claudeKey.isBlank()) fail("أضف مفتاح Claude أولاً من صفحة النماذج.")
+                        Planned("استخدام Claude 🌐 للرد") { useClaude(); "صار Claude هو من يرد" }
+                    }
                     t.contains("gemini") || t.contains("جيمين") || t.contains("جمني") -> {
                         if (models.geminiKey.isBlank()) fail("أضف مفتاح Gemini أولاً من صفحة النماذج.")
                         Planned("استخدام Gemini 🌐 للرد") { useGemini(); "صار Gemini هو من يرد" }

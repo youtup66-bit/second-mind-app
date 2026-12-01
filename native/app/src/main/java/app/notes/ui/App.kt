@@ -63,7 +63,7 @@ fun App(repo: Repo) {
             bottomBar = {
                 // شريط سفلي صغير: كتابة فقط
                 Row(Modifier.fillMaxWidth().height(48.dp).background(Panel)) {
-                    listOf("المحادثة", "العقل", "النماذج").forEachIndexed { i, label ->
+                    listOf("المحادثة", "العقل", "المشاريع", "النماذج").forEachIndexed { i, label ->
                         val on = tab == i
                         Box(
                             Modifier.weight(1f).fillMaxHeight().clickable { tab = i },
@@ -85,8 +85,9 @@ fun App(repo: Repo) {
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
                 when (tab) {
-                    0 -> ChatScreen(state, onModels = { tab = 2 })
+                    0 -> ChatScreen(state, onModels = { tab = 3 })
                     1 -> MindScreen(state, onOpen = { s, noteId -> openNote = noteId; openBook = s })
+                    2 -> ProjectsScreen(state)
                     else -> ModelsScreen(state)
                 }
             }

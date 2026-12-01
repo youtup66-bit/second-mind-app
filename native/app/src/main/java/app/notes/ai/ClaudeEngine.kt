@@ -80,8 +80,8 @@ class ClaudeEngine(key: String, private val model: String) : AiEngine {
         ).ifBlank { null }
     }
 
-    override suspend fun plan(text: String, sections: List<Section>): List<AppAction> =
-        ActionPlanner.parse(generate(ActionPlanner.prompt(sections), listOf("user" to text.take(1000)), maxTokens = 4000))
+    override suspend fun plan(text: String, sections: List<Section>, extra: String): List<AppAction> =
+        ActionPlanner.parse(generate(ActionPlanner.prompt(sections, extra), listOf("user" to text.take(1000)), maxTokens = 4000))
 
     override suspend fun relate(note: Note, candidates: List<Note>): List<Relation> =
         RelatePrompt.parse(

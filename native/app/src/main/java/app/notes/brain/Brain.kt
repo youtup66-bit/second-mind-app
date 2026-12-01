@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 
 /** نوع العنصر في العقل. */
 enum class KType(val label: String) {
-    NOTE("ملاحظة"), EPISODE("ملخص محادثة"), CHAT("محادثة"), FILE("ملف"), SUMMARY("ملخص كتاب"), PREF("إعدادات"), OTHER("عنصر"),
+    PROJECT("مشروع"), TASK("مهمة"), NOTE("ملاحظة"), EPISODE("ملخص محادثة"), CHAT("محادثة"), FILE("ملف"), SUMMARY("ملخص كتاب"), PREF("إعدادات"), OTHER("عنصر"),
 }
 
 /**
@@ -151,7 +151,7 @@ class Retriever(
         val top = scored.take(5).toList()
         val seen = scored.map { it.item.key }.toHashSet()
         for (r in top) {
-            val neighbours = r.item.links.flatMap { byLink[it].orEmpty() }
+            val neighbours = (r.item.links + r.item.key).flatMap { byLink[it].orEmpty() }
                 .filter { it.key !in seen }
                 .sortedBy { kotlin.math.abs(it.time - r.item.time) }
                 .take(3)

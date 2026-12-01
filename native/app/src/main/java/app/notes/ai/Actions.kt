@@ -14,20 +14,21 @@ object ActionPlanner {
     /** فحص سريع قبل سؤال الذكاء: هل يبدو الكلام أمراً للتطبيق؟ (يوفر وقت النموذج على الملاحظات العادية) */
     private val verbs = Regex(
         "(^|\\s)(انشي|انشئ|اصنع|اضف|زد|احذف|امسح|ازل|الغ|انقل|حول|غير|بدل|سم|اعد تسميه|لخص|افتح|اعرض|" +
-            "شغل|اوقف|فعل|عطل|اجعل|كبر|صغر|خذ نسخه|انسخ|استخدم)",
+            "شغل|اوقف|فعل|عطل|اجعل|كبر|صغر|خذ نسخه|انسخ|استخدم|انجزت|اكملت|اربط|ابدا|ارشف)",
     )
-    private val nouns = Regex("(قسم|اقسام|كتاب|ملاحظ|كره|نسخه احتياطيه|النموذج|gemini|جيميني|الذكاء|لون|فرعي)", RegexOption.IGNORE_CASE)
+    private val nouns = Regex("(قسم|اقسام|كتاب|ملاحظ|كره|نسخه احتياطيه|النموذج|gemini|claude|جيميني|الذكاء|لون|فرعي|مشروع|مشاريع|مهمه|مهام)", RegexOption.IGNORE_CASE)
 
     fun looksLikeCommand(text: String): Boolean {
         val t = Arabic.normalize(text)
         return text.length < 400 && verbs.containsMatchIn(t) && nouns.containsMatchIn(t)
     }
 
-    fun prompt(sections: List<Section>): String = buildString {
+    fun prompt(sections: List<Section>, extra: String = ""): String = buildString {
         append("أنت منفّذ أوامر لتطبيق ملاحظات اسمه Note AI. حوّل طلب المستخدم إلى أوامر JSON فقط، بلا أي نص آخر.\n")
         append("إن لم يكن الكلام طلباً لتغيير التطبيق (ملاحظة أو سؤال أو فضفضة) فأعد بالضبط: {\"actions\":[]}\n")
         append("استخدم أسماء الأقسام كما هي في القائمة.\n\nالأقسام الحالية:\n")
         sections.forEach { append("- ").append(it.path(sections)).append('\n') }
+        if (extra.isNotBlank()) append('\n').append(extra).append('\n')
         append(
             """
 الأوامر المتاحة:
@@ -41,13 +42,21 @@ object ActionPlanner {
 {"type":"open_book","section":"القسم"}
 {"type":"backup_now"}
 {"type":"bubble","on":"true أو false أو فارغ","color":"بنفسجي|أزرق|فيروزي|أخضر|برتقالي|أحمر|وردي|أبيض|رمادي أو فارغ","size":"صغير|متوسط|كبير أو فارغ"}
-{"type":"switch_ai","target":"gemini أو basic أو اسم نموذج على الهاتف"}
+{"type":"switch_ai","target":"gemini أو claude أو basic أو اسم نموذج على الهاتف"}
+{"type":"create_project","name":"اسم المشروع","description":"وصف قصير أو فارغ"}
+{"type":"add_task","title":"عنوان المهمة","project":"اسم المشروع أو فارغ لمهمة مستقلة","due":"YYYY-MM-DD أو فارغ"}
+{"type":"set_task_status","task":"كلمات من عنوان المهمة","status":"todo أو doing أو done"}
+{"type":"set_project_status","project":"اسم المشروع","status":"active أو done أو archived"}
+{"type":"link_to_project","project":"اسم المشروع","what":"conversation (هذه المحادثة) أو notes (ملاحظات فيها كلمة)","query":"الكلمة إن كانت notes"}
 
 أمثلة:
 "أنشئ قسم جيم تحت رياضة" ← {"actions":[{"type":"create_section","name":"جيم","parent":"رياضة"}]}
 "احذف قسم أحلام" ← {"actions":[{"type":"delete_section","section":"أحلام","move_to":""}]}
 "انقل ملاحظات القهوة إلى صحة" ← {"actions":[{"type":"move_notes","query":"القهوة","from":"","to":"صحة"}]}
 "اجعل الكرة خضراء وصغيرة" ← {"actions":[{"type":"bubble","on":"","color":"أخضر","size":"صغير"}]}
+"أنشئ مشروع تجديد البيت وأضف له مهمة شراء الدهان يوم 2026-12-10" ← {"actions":[{"type":"create_project","name":"تجديد البيت","description":""},{"type":"add_task","title":"شراء الدهان","project":"تجديد البيت","due":"2026-12-10"}]}
+"أنجزت مهمة الدهان" ← {"actions":[{"type":"set_task_status","task":"الدهان","status":"done"}]}
+"اربط هذه المحادثة بمشروع المستشفى" ← {"actions":[{"type":"link_to_project","project":"المستشفى","what":"conversation","query":""}]}
 "اشتريت قهوة اليوم" ← {"actions":[]}
             """.trimIndent(),
         )

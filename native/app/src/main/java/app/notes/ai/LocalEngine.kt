@@ -79,8 +79,8 @@ class LocalEngine(
     override suspend fun summarizeChat(title: String, transcript: String): String? =
         generate(CHAT_SUMMARY_SYSTEM, "عنوان المحادثة: $title\n${transcript.takeLast(1200)}").ifBlank { null }
 
-    override suspend fun plan(text: String, sections: List<Section>): List<AppAction> =
-        ActionPlanner.parse(generate(ActionPlanner.prompt(sections), text.take(400)))
+    override suspend fun plan(text: String, sections: List<Section>, extra: String): List<AppAction> =
+        ActionPlanner.parse(generate(ActionPlanner.prompt(sections, extra.take(400)), text.take(400)))
 
     override suspend fun summarize(section: Section, notes: List<Note>): String? {
         // الأحدث أولاً حتى يتسع النص لحجم النموذج

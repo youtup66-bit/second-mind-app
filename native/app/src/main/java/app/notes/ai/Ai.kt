@@ -139,7 +139,8 @@ interface AiEngine {
     suspend fun summarize(section: Section, notes: List<Note>): String? = null
 
     /** تحويل طلب بلغة المستخدم إلى أوامر للتطبيق؛ قائمة فارغة إن لم يكن أمراً. */
-    suspend fun plan(text: String, sections: List<Section>): List<AppAction> = emptyList()
+    /** [extra] سياق إضافي للأوامر (المشاريع والمهام الحالية). */
+    suspend fun plan(text: String, sections: List<Section>, extra: String = ""): List<AppAction> = emptyList()
 
     /** أي الملاحظات المرشحة مرتبطة فعلاً بـ[note]؟ (مع السبب) */
     suspend fun relate(note: Note, candidates: List<Note>): List<Relation> = emptyList()

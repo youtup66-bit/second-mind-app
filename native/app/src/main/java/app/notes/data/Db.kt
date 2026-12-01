@@ -32,6 +32,14 @@ data class FileRow(
     val path: String, val content: String?, val time: Long,
 )
 
+data class Project(
+    val id: Long, val name: String, val description: String, val status: String, val created: Long, val updated: Long,
+)
+
+data class Task(
+    val id: Long, val projectId: Long, val title: String, val status: String, val due: Long, val created: Long, val updated: Long,
+)
+
 data class Conversation(
     val id: Long, val title: String, val time: Long,
     /** ملخص المحادثة (مواضيع، قرارات، حلول، مهام، أسئلة معلّقة) وعدد رسائلها وقت التلخيص. */
@@ -39,7 +47,7 @@ data class Conversation(
 )
 
 /** كل البيانات محفوظة على الهاتف فقط في قاعدة SQLite. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 7) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 8) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sections(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, keywords TEXT, summary TEXT DEFAULT '', summary_count INTEGER DEFAULT 0, parent_id INTEGER DEFAULT 0)")
@@ -48,6 +56,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 7) {
         db.execSQL(EMBED_TABLE)
         db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE)
         db.execSQL(FILES_TABLE)
+        db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE)
         db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER, role TEXT, text TEXT, time INTEGER)")
         DEFAULT_SECTIONS.forEach { (name, icon, kw) ->
             db.insert("sections", null, ContentValues().apply {
@@ -65,6 +74,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 7) {
         if (oldVersion < 4) db.execSQL("ALTER TABLE sections ADD COLUMN parent_id INTEGER DEFAULT 0")
         if (oldVersion < 5) { db.execSQL(RELATIONS_TABLE); db.execSQL(LINKED_TABLE) }
         if (oldVersion < 6) db.execSQL(FILES_TABLE)
+        if (oldVersion < 8) { db.execSQL(PROJECTS_TABLE); db.execSQL(TASKS_TABLE); db.execSQL(PROJECT_LINKS_TABLE) }
         if (oldVersion < 7) {
             db.execSQL("ALTER TABLE conversations ADD COLUMN summary TEXT DEFAULT ''")
             db.execSQL("ALTER TABLE conversations ADD COLUMN summary_count INTEGER DEFAULT 0")
@@ -82,6 +92,12 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "notes.db", null, 7) {
         /** بصمة المعنى لكل ملاحظة (متجه أرقام). */
         /** علاقات أكدها الذكاء بين الملاحظات، مع سببها (a < b دائماً). */
         /** الملفات المرفقة: تُحفظ على الهاتف، ومعها محتواها المستخرج (نص، جداول، وصف الصور). */
+        /** المشاريع: اسم ووصف وحالة (active، done، archived). */
+        const val PROJECTS_TABLE = "CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, status TEXT DEFAULT 'active', created INTEGER, updated INTEGER)"
+        /** المهام: داخل مشروع (project_id) أو مستقلة (0)، بحالة (todo، doing، done) وموعد اختياري. */
+        const val TASKS_TABLE = "CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER DEFAULT 0, title TEXT, status TEXT DEFAULT 'todo', due INTEGER DEFAULT 0, created INTEGER, updated INTEGER)"
+        /** ما رُبط بالمشروع: "note:5"، "conv:3"، "file:2". */
+        const val PROJECT_LINKS_TABLE = "CREATE TABLE project_links(project_id INTEGER, item_key TEXT, PRIMARY KEY(project_id, item_key))"
         const val FILES_TABLE = "CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, conv_id INTEGER, name TEXT, mime TEXT, path TEXT, content TEXT, time INTEGER)"
         const val RELATIONS_TABLE = "CREATE TABLE relations(a INTEGER, b INTEGER, why TEXT, time INTEGER, PRIMARY KEY(a, b))"
         /** ملاحظات فحصها الذكاء بحثاً عن روابط. */
@@ -278,6 +294,69 @@ class Repo(private val helper: Db) {
         })
         db.update("conversations", ContentValues().apply { put("time", time) }, "id = ?", arrayOf(convId.toString()))
         return Msg(id, convId, role, text, time)
+    }
+
+    // ---- المشاريع والمهام ----
+    fun addProject(name: String, description: String): Long {
+        val t = System.currentTimeMillis()
+        return db.insert("projects", null, ContentValues().apply {
+            put("name", name); put("description", description); put("status", "active"); put("created", t); put("updated", t)
+        })
+    }
+
+    fun updateProject(id: Long, name: String? = null, description: String? = null, status: String? = null) {
+        db.update("projects", ContentValues().apply {
+            name?.let { put("name", it) }; description?.let { put("description", it) }; status?.let { put("status", it) }
+            put("updated", System.currentTimeMillis())
+        }, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun projects(): List<Project> {
+        val out = mutableListOf<Project>()
+        db.rawQuery("SELECT id, name, description, status, created, updated FROM projects ORDER BY updated DESC", null).use { c ->
+            while (c.moveToNext()) out += Project(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "active", c.getLong(4), c.getLong(5))
+        }
+        return out
+    }
+
+    fun addTask(title: String, projectId: Long, due: Long): Long {
+        val t = System.currentTimeMillis()
+        val id = db.insert("tasks", null, ContentValues().apply {
+            put("title", title); put("project_id", projectId); put("status", "todo"); put("due", due); put("created", t); put("updated", t)
+        })
+        if (projectId != 0L) updateProject(projectId)
+        return id
+    }
+
+    fun setTaskStatus(id: Long, status: String) {
+        db.update("tasks", ContentValues().apply { put("status", status); put("updated", System.currentTimeMillis()) }, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteTask(id: Long) { db.delete("tasks", "id = ?", arrayOf(id.toString())) }
+
+    fun tasks(): List<Task> {
+        val out = mutableListOf<Task>()
+        db.rawQuery("SELECT id, project_id, title, status, due, created, updated FROM tasks ORDER BY created", null).use { c ->
+            while (c.moveToNext()) out += Task(c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "todo", c.getLong(4), c.getLong(5), c.getLong(6))
+        }
+        return out
+    }
+
+    fun linkToProject(projectId: Long, itemKey: String) {
+        db.insertWithOnConflict("project_links", null, ContentValues().apply { put("project_id", projectId); put("item_key", itemKey) }, SQLiteDatabase.CONFLICT_IGNORE)
+        updateProject(projectId)
+    }
+
+    fun unlinkFromProject(projectId: Long, itemKey: String) {
+        db.delete("project_links", "project_id = ? AND item_key = ?", arrayOf(projectId.toString(), itemKey))
+    }
+
+    fun projectLinks(): Map<Long, List<String>> {
+        val out = HashMap<Long, MutableList<String>>()
+        db.rawQuery("SELECT project_id, item_key FROM project_links", null).use { c ->
+            while (c.moveToNext()) out.getOrPut(c.getLong(0)) { mutableListOf() } += c.getString(1)
+        }
+        return out
     }
 
     // ---- الملفات المرفقة ----

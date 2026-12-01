@@ -165,4 +165,45 @@ class BrainTest {
         val c = ContextBuilder.build(items, emptyList(), budget = 10_000, fmt)
         assertTrue(c.stable.contains("ملخص محادثة") && c.stable.contains("حملة إنستغرام"))
     }
+
+    // ===== المرحلة ٣: المشاريع والمهام =====
+
+    private fun project(id: Int, name: String, text: String, links: Set<String>) = KItem("project:$id", KType.PROJECT, name, text, now - day, links)
+    private fun task(id: Int, text: String, project: Int) = KItem("task:$id", KType.TASK, "", text, now - day, setOf("project:$project"))
+
+    /** السؤال عن مشروع يجلب مهامه وملاحظاته المربوطة به. */
+    @Test fun projectBringsItsTasksAndNotes() {
+        val items = listOf(
+            project(1, "تجديد البيت", "الحالة: نشط", setOf("note:1", "task:1")),
+            task(1, "شراء الدهان — لم تبدأ، ضمن مشروع «تجديد البيت»", 1),
+            note(1, "لون الصالة رمادي فاتح"),
+            note(2, "وصفة الكعك"),
+        )
+        val keys = Retriever(items).search("ما وضع مشروع تجديد البيت؟", now).map { it.item.key }
+        assertEquals("project:1", keys.first())
+        assertTrue("task:1" in keys && "note:1" in keys)
+        assertFalse("note:2" in keys)
+    }
+
+    /** السؤال عن ملاحظة يجلب المشروع الذي رُبطت به (الاتجاه المعاكس). */
+    @Test fun noteBringsItsProject() {
+        val items = listOf(
+            project(1, "تجديد البيت", "الحالة: نشط", setOf("note:1")),
+            note(1, "لون الصالة رمادي فاتح"),
+        )
+        val keys = Retriever(items).search("ما لون الصالة؟", now).map { it.item.key }
+        assertEquals("note:1", keys.first())
+        assertTrue("project:1" in keys)
+    }
+
+    /** «ما المهام المتبقية؟» يجد المهام غير المنجزة. */
+    @Test fun findsOpenTasks() {
+        val items = listOf(
+            task(1, "شراء الدهان — لم تبدأ", 1),
+            task(2, "تركيب الإضاءة — منجزة", 1),
+            note(1, "فكرة رواية"),
+        )
+        val keys = Retriever(items).search("ما المهام التي لم تبدأ؟", now).map { it.item.key }
+        assertEquals("task:1", keys.first())
+    }
 }

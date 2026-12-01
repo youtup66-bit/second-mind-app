@@ -48,9 +48,9 @@ class GeminiEngine(private val key: String, private val model: String) : AiEngin
         return sections.getOrNull(n - 1)
     }
 
-    override suspend fun plan(text: String, sections: List<Section>): List<AppAction> =
+    override suspend fun plan(text: String, sections: List<Section>, extra: String): List<AppAction> =
         ActionPlanner.parse(
-            generate(ActionPlanner.prompt(sections), listOf("user" to text.take(1000)), temperature = 0.0, maxTokens = 1024, json = true),
+            generate(ActionPlanner.prompt(sections, extra), listOf("user" to text.take(1000)), temperature = 0.0, maxTokens = 1024, json = true),
         )
 
     override suspend fun relate(note: Note, candidates: List<Note>): List<Relation> =
