@@ -52,6 +52,10 @@ object Consolidation {
             .values
             .filter { g -> g.size >= 2 && g.map { Arabic.normalize(it.text).trim() }.toSet().size >= 2 }
 
+    // تُوحَّد كما يُوحَّد النص (ئ ← ي، ة ← ه، بلا تشكيل) قبل المقارنة
+    private val HEAD = Arabic.normalize("أسئلة معلّقة")
+    private val HEAD_WORD = Arabic.normalize("أسئلة")
+
     /** الأسئلة المعلّقة من ملخصات المحادثات (البنود تحت عنوان «أسئلة معلّقة»). */
     fun openQuestions(summaries: List<Pair<Long, String>>): List<Pair<Long, String>> {
         val out = mutableListOf<Pair<Long, String>>()
@@ -61,13 +65,13 @@ object Consolidation {
                 val line = raw.trim()
                 val n = Arabic.normalize(line)
                 val isHeading = !line.startsWith("-") && line.isNotEmpty()
-                if (n.contains("اسئله معلقه")) {
+                if (n.contains(HEAD)) {
                     inside = true
                     // العنوان والبند في سطر واحد: «- أسئلة معلّقة: …»
                     line.substringAfter(":", "").trim().takeIf { it.length > 3 }?.let { out += conv to it }
                     continue
                 }
-                if (inside && isHeading && !n.contains("اسئله")) inside = false
+                if (inside && isHeading && !n.contains(HEAD_WORD)) inside = false
                 if (inside && line.startsWith("-")) line.removePrefix("-").trim().takeIf { it.length > 3 }?.let { out += conv to it }
             }
         }
