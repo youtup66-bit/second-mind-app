@@ -105,6 +105,7 @@ class Retriever(
     private val vectorOf: (KItem) -> FloatArray? = { null },
 ) {
     private val docs = items.map { it to Tokens.of(it.title + " " + it.text) }
+    private val titles = items.associate { it.key to Tokens.of(it.title).toSet() }
     private val df: Map<String, Int> = HashMap<String, Int>().also { m ->
         docs.forEach { (_, toks) -> toks.toSet().forEach { m[it] = (m[it] ?: 0) + 1 } }
     }
@@ -122,9 +123,13 @@ class Retriever(
             if (q.isNotEmpty()) {
                 val tf = toks.groupingBy { it }.eachCount()
                 var kw = 0.0
+                val title = titles[item.key].orEmpty()
                 for (t in q) {
                     val f = tf[t] ?: continue
-                    kw += ln(1.0 + n.toDouble() / (df[t] ?: 1)) * f / (f + 1.2)
+                    val idf = ln(1.0 + n.toDouble() / (df[t] ?: 1))
+                    kw += idf * f / (f + 1.2)
+                    // المطابقة في العنوان (اسم المشروع أو الملف أو المحادثة) أقوى من المطابقة في النص
+                    if (t in title) kw += idf * 0.6
                 }
                 if (kw > 0) { s += kw; why += "كلمات" }
             }

@@ -13,7 +13,7 @@ class BrainTest {
     private val fmt: (Long) -> String = { "t$it" }
 
     private fun note(id: Int, text: String, ageDays: Double = 3.0, links: Set<String> = emptySet()) =
-        KItem("note:$id", KType.NOTE, "مهام", text, now - (ageDays * day).toLong(), links)
+        KItem("note:$id", KType.NOTE, "عام", text, now - (ageDays * day).toLong(), links)
 
     private fun chat(id: Int, text: String, ageDays: Double, conv: Int = id) =
         KItem("msg:$id", KType.CHAT, "محادثة $conv", text, now - (ageDays * day).toLong(), setOf("conv:$conv"))
