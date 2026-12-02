@@ -77,6 +77,7 @@ export async function mountMode(root, mode) {
           <span class="wa-avatar wa-avatar--group" id="g-avatar" aria-hidden="true"></span>
           <span class="wa-head__text"><b id="g-name"></b><small id="g-status"></small></span>
         </div>
+        <span class="g-net" id="g-net" title="الرسائل تمر عبر الإنترنت" aria-label="يعمل عبر الإنترنت">☁️ نت</span>
         <button type="button" class="text-btn g-edit" id="g-edit" hidden></button>
       </header>
       <p class="wa-note" id="g-note" hidden role="status"></p>
