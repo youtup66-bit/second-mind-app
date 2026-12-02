@@ -7,7 +7,8 @@ param(
   [int]$Keep = 30
 )
 
-$src = Join-Path $PSScriptRoot 'data'
+# مسار البيانات: متغير AQLI_DATA إن وُجد (نسخة main)، وإلا server\data
+$src = if ($env:AQLI_DATA) { $env:AQLI_DATA } else { Join-Path $PSScriptRoot 'data' }
 if (-not (Test-Path $src)) {
   Write-Host "لا توجد بيانات بعد في $src، لا شيء للنسخ."
   exit 0
