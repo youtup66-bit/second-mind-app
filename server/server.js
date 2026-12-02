@@ -11,7 +11,8 @@ const crypto = require('crypto');
 const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.HOST || '0.0.0.0'; // يستقبل من الشبكة المحلية
 const ROOT = path.resolve(__dirname, '..'); // جذر المشروع (فيه index.html)
-const DATA = path.join(__dirname, 'data');
+// مجلد البيانات: خارج مجلد الكود حتى لا يمسّه التحديث، ويُحدَّد بمتغير AQLI_DATA (الافتراضي server/data)
+const DATA = process.env.AQLI_DATA ? path.resolve(process.env.AQLI_DATA) : path.join(__dirname, 'data');
 const USERS_FILE = path.join(DATA, 'users.json');
 const TASKS_FILE = path.join(DATA, 'tasks.json');
 const VERSION = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/const VERSION = (\d+)/)?.[1] || '0';
