@@ -353,3 +353,6 @@ if (IS_DEV) {
   const tag = Object.assign(document.createElement('div'), { className: 'dev-tag', textContent: 'نسخة تجريبية' });
   document.body.append(tag);
 }
+
+// الصندوق الصادر: يُرسل التغييرات المعلقة عند عودة الشبكة الداخلية
+import('./outbox.js').catch(() => {});

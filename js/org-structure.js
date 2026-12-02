@@ -105,6 +105,11 @@ export async function loadStructure(orgName = 'القسم') {
 }
 export async function saveStructure(s) {
   await setSetting(KEY, s);
+  // على الشبكة الداخلية: التغيير يُرسل إلى الخادم أو يبقى في الصندوق حتى تعود الشبكة
+  try {
+    const { lanOn } = await import('./lan.js');
+    if (await lanOn()) (await import('./outbox.js')).enqueue('structure', { ...s, savedAt: undefined }).catch(() => {});
+  } catch { /* لا شيء */ }
   // تُنشر أسماء كرات كل موظف له (ليختار منها عند النشر)
   window.dispatchEvent(new Event('sm:structure'));
 }

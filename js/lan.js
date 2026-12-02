@@ -13,6 +13,8 @@ async function base() {
   if (!/^https?:\/\//.test(b)) throw new Error('اكتب عنوان خادم المؤسسة في الإعدادات ← الشبكة.');
   return b;
 }
+export const lanToken = () => getSetting('lanToken', '');
+export const lanBase = () => base();
 export async function lanUser() {
   return (await getSetting('lanUser', '')) || '';
 }

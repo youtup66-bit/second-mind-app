@@ -1,0 +1,57 @@
+// الصندوق الصادر: كل تغيير يُحفظ على الجهاز أولاً، ويُرسل إلى خادم المؤسسة عند توفر الشبكة.
+// كل عملية بمعرّف فريد، فلا تُطبَّق مرتين حتى لو انقطع الاتصال أثناء الإرسال.
+import { getSetting, setSetting } from './storage.js';
+import { lanOn, lanToken, lanBase } from './lan.js';
+
+const KEY = 'outbox';
+const emit = () => window.dispatchEvent(new Event('sm:outbox'));
+const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+export async function pending() {
+  return (await getSetting(KEY, [])) || [];
+}
+
+// يُضيف عملية إلى الصندوق (لا تُرسل فوراً إن لم تكن الشبكة الداخلية مفعّلة)
+export async function enqueue(kind, data) {
+  const list = await pending();
+  list.push({ id: uid(), kind, data, at: Date.now() });
+  await setSetting(KEY, list.slice(-500));
+  emit();
+  flush();
+}
+
+let flushing = false;
+// يرسل ما في الصندوق، ويحذف ما أكّده الخادم فقط
+export async function flush() {
+  if (flushing) return;
+  if (!(await lanOn().catch(() => false))) return;
+  const token = await lanToken().catch(() => '');
+  if (!token || !navigator.onLine) return;
+  const list = await pending();
+  if (!list.length) return;
+  flushing = true;
+  try {
+    const base = await lanBase();
+    const res = await fetch(`${base}/api/sync`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ops: list }),
+      cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const { acked = [] } = await res.json();
+    const done = new Set(acked);
+    await setSetting(KEY, (await pending()).filter((op) => !done.has(op.id)));
+    emit();
+  } catch {
+    // لا شبكة الآن: تبقى العمليات في الصندوق وتُعاد لاحقاً
+  } finally {
+    flushing = false;
+  }
+}
+
+// إعادة المحاولة عند عودة الاتصال، وكل 30 ثانية احتياطاً
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', flush);
+  setInterval(flush, 30000);
+}

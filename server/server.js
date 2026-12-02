@@ -19,6 +19,8 @@ const DATA = process.env.AQLI_DATA ? path.resolve(process.env.AQLI_DATA) : path.
 const USERS_FILE = path.join(DATA, 'users.json');
 const TASKS_FILE = path.join(DATA, 'tasks.json');
 const STRUCTURE_FILE = path.join(DATA, 'structure.json');
+const APPLIED_FILE = path.join(DATA, 'applied.json'); // معرّفات العمليات المطبّقة (لمنع التكرار)
+const MAX_APPLIED = 5000;
 const MAX_STRUCTURE = 2 * 1024 * 1024; // 2MB
 const ADMIN_FILE = path.join(DATA, 'admin.json');
 const ADMIN_HTML = path.join(__dirname, 'admin.html');
@@ -227,6 +229,36 @@ async function handleApi(req, res, pathname) {
     fs.writeFileSync(`${STRUCTURE_FILE}.tmp`, JSON.stringify({ ...st, savedAt: Date.now(), savedBy: user }));
     fs.renameSync(`${STRUCTURE_FILE}.tmp`, STRUCTURE_FILE);
     return sendJson(res, 200, { ok: true, savedAt: Date.now() });
+  }
+
+  // صندوق المزامنة: كل عملية بمعرّف فريد، تُطبَّق مرة واحدة فقط، ويؤكد الخادم استلامها
+  if (pathname === '/api/sync' && req.method === 'POST') {
+    const body = await readBody(req, MAX_STRUCTURE);
+    const ops = Array.isArray(body.ops) ? body.ops.slice(0, 200) : [];
+    const applied = readJson(APPLIED_FILE, []);
+    const seen = new Set(applied);
+    const acked = [];
+    for (const op of ops) {
+      if (!op || typeof op.id !== 'string' || op.id.length > 80) continue;
+      if (seen.has(op.id)) { acked.push(op.id); continue; }
+      if (op.kind === 'structure') {
+        if (roleOf(user) !== 'manager') continue; // لا تُقبل إلا من المدير، فتبقى العملية غير مؤكدة
+        const st = op.data;
+        if (!st || !Array.isArray(st.nodes) || typeof st.people !== 'object' || !st.nodes.some((n) => n && n.id === 'root')) continue;
+        let cur = null;
+        try { cur = JSON.parse(fs.readFileSync(STRUCTURE_FILE, 'utf8')); } catch { /* لا هيكل بعد */ }
+        // الأحدث يفوز: لا نكتب فوق تعديل أحدث منه
+        if (cur && cur.savedAt && Number(op.at) && Number(op.at) < cur.savedAt) { seen.add(op.id); applied.push(op.id); acked.push(op.id); continue; }
+        fs.mkdirSync(DATA, { recursive: true });
+        fs.writeFileSync(`${STRUCTURE_FILE}.tmp`, JSON.stringify({ ...st, savedAt: Number(op.at) || Date.now(), savedBy: user }));
+        fs.renameSync(`${STRUCTURE_FILE}.tmp`, STRUCTURE_FILE);
+      } else {
+        continue; // أنواع أخرى تُضاف في المراحل التالية
+      }
+      seen.add(op.id); applied.push(op.id); acked.push(op.id);
+    }
+    writeJson(APPLIED_FILE, applied.slice(-MAX_APPLIED));
+    return sendJson(res, 200, { ok: true, acked });
   }
 
   // الأعضاء: من لهم حسابات على الخادم وأدوارهم ومكانهم
