@@ -26,6 +26,8 @@ const adminSessions = new Map(); // token -> exp
 const VERSION = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/const VERSION = (\d+)/)?.[1] || '0';
 const MAX_BODY = 1024 * 1024; // 1MB
 const MAX_TASKS = 500;
+const ROLES = ['manager', 'head', 'assistant', 'member']; // مدير، مسؤول، معاون، موظف
+const roleOf = (name) => (users()[name] || {}).role || 'member';
 const SESSION_MS = 30 * 24 * 3600 * 1000; // 30 يوماً
 const LOCK_MS = 5 * 60 * 1000; // بعد 8 محاولات فاشلة لحساب، يُقفل خمس دقائق
 
@@ -191,7 +193,9 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 401, { ok: false, error: 'bad activation' });
     }
     failures.delete(fkey);
-    all[name] = { ...hashPassword(pass), created: rec.created || Date.now() };
+    // التفعيل يضيف كلمة السر فقط، ويُبقي الاسم والدور والمكان كما أنشأها المدير
+    const { invite, ...kept } = rec;
+    all[name] = { ...kept, ...hashPassword(pass), created: rec.created || Date.now() };
     writeJson(USERS_FILE, all);
     return sendJson(res, 200, { ok: true, user: name });
   }
@@ -204,6 +208,11 @@ async function handleApi(req, res, pathname) {
 
   const user = userFromAuth(req);
   if (!user) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+
+  if (pathname === '/api/me' && req.method === 'GET') {
+    const rec = users()[user] || {};
+    return sendJson(res, 200, { ok: true, user, name: rec.name || user, role: rec.role || 'member', node: rec.node || '', title: rec.title || '' });
+  }
 
   if (pathname === '/api/tasks' && req.method === 'GET') {
     return sendJson(res, 200, { ok: true, tasks: allTasks()[user] || [] });
@@ -293,6 +302,9 @@ async function handleAdmin(req, res, pathname) {
     const all = users();
     return sendJson(res, 200, { ok: true, users: Object.entries(all).map(([u, r]) => ({
       username: u,
+      name: r.name || u,
+      role: r.role || 'member',
+      node: r.node || '',
       created: r.created || 0,
       active: !!r.hash && !r.disabled,
       disabled: !!r.disabled,
@@ -307,9 +319,23 @@ async function handleAdmin(req, res, pathname) {
     const all = users();
     if (all[name] && all[name].hash) return sendJson(res, 409, { ok: false, error: 'هذا الحساب موجود ومفعّل' });
     const code = crypto.randomBytes(5).toString('hex').toUpperCase(); // ١٠ أحرف، تُعرض مرة واحدة
-    all[name] = { ...(all[name] || { created: Date.now() }), invite: { code: hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 } };
+    const role = ROLES.includes(body.role) ? body.role : 'member';
+    const displayName = String(body.name || name).trim().slice(0, 60);
+    const node = String(body.node || '').trim().slice(0, 80);
+    all[name] = { ...(all[name] || { created: Date.now() }), name: displayName, role, node, invite: { code: hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 } };
     writeJson(USERS_FILE, all);
     return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
+  }
+  if (pathname === '/admin/api/users/role' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body.username || '').trim().toLowerCase();
+    const all = users();
+    if (!all[name]) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود' });
+    if (!ROLES.includes(body.role)) return sendJson(res, 400, { ok: false, error: 'دور غير معروف' });
+    all[name].role = body.role;
+    if (typeof body.node === 'string') all[name].node = body.node.trim().slice(0, 80);
+    writeJson(USERS_FILE, all);
+    return sendJson(res, 200, { ok: true, username: name, role: all[name].role });
   }
   if (pathname === '/admin/api/users/disable' && req.method === 'POST') {
     const body = await readBody(req);
