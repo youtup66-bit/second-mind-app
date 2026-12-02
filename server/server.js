@@ -80,13 +80,13 @@ function sendJson(res, status, obj) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
 }
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); return; }
+      if (size > max) { reject(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -97,8 +97,61 @@ function readBody(req) {
   });
 }
 
+// ---------- نسخ بيانات الجهاز (رمز Firebase) ----------
+const FB_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const MAX_BACKUP = 25 * 1024 * 1024;
+let certCache = { at: 0, certs: {} };
+async function fbCerts() {
+  if (Date.now() - certCache.at < 3600000 && Object.keys(certCache.certs).length) return certCache.certs;
+  const r = await fetch(FB_CERTS_URL);
+  if (!r.ok) throw new Error('certs unavailable');
+  certCache = { at: Date.now(), certs: await r.json() };
+  return certCache.certs;
+}
+const b64url = (x) => Buffer.from(x.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+// يتحقق من توقيع رمز Firebase ومشروعه، ويُعيد معرّف المستخدم (uid)
+async function verifyFirebaseToken(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) throw new Error('bad token');
+  const [h, p, sig] = parts;
+  const header = JSON.parse(b64url(h).toString('utf8'));
+  const payload = JSON.parse(b64url(p).toString('utf8'));
+  const project = process.env.AQLI_PROJECT_ID;
+  if (!project) throw new Error('AQLI_PROJECT_ID غير مضبوط على الخادم');
+  if (header.alg !== 'RS256') throw new Error('alg');
+  const pem = (await fbCerts())[header.kid];
+  if (!pem) throw new Error('kid');
+  const ok = crypto.createVerify('RSA-SHA256').update(`${h}.${p}`).verify(pem, b64url(sig));
+  if (!ok) throw new Error('signature');
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.aud !== project || payload.iss !== `https://securetoken.google.com/${project}`) throw new Error('project');
+  if (!(payload.exp > now) || payload.iat > now + 300 || !payload.sub) throw new Error('claims');
+  return payload.sub;
+}
+const backupFile = (uid) => path.join(DATA, 'backups', `${uid.replace(/[^A-Za-z0-9_-]/g, '')}.json`);
+
 // ---------- واجهة /api ----------
 async function handleApi(req, res, pathname) {
+  // نسخ بيانات الجهاز: يُرسل الجهاز رمز Firebase، والخادم يتحقق منه ثم يحفظ النسخة باسم صاحبها
+  if (pathname === '/api/backup' && req.method === 'POST') {
+    const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    let uid;
+    try { uid = await verifyFirebaseToken(m ? m[1] : ''); } catch (e) { return sendJson(res, 401, { ok: false, error: 'unauthorized: ' + e.message }); }
+    const body = await readBody(req, MAX_BACKUP);
+    fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
+    const file = backupFile(uid);
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ at: Date.now(), data: body }));
+    fs.renameSync(`${file}.tmp`, file);
+    return sendJson(res, 200, { ok: true, at: Date.now() });
+  }
+  if (pathname === '/api/backup/info' && req.method === 'GET') {
+    const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    let uid;
+    try { uid = await verifyFirebaseToken(m ? m[1] : ''); } catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    try { const j = JSON.parse(fs.readFileSync(backupFile(uid), 'utf8')); return sendJson(res, 200, { ok: true, at: j.at }); }
+    catch { return sendJson(res, 200, { ok: true, at: 0 }); }
+  }
+
   // تسجيل الدخول: كلمة المرور تُرسل لأول مرة عبر الشبكة المحلية (HTTP). الحل الكامل HTTPS في الخطوة التالية.
   if (pathname === '/api/login' && req.method === 'POST') {
     const body = await readBody(req);

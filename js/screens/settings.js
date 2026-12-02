@@ -4,6 +4,7 @@ import { canUpdateApp, appVersion, startAppUpdate } from '../app-update.js';
 import { getSetting, setSetting, deleteSetting, clearAll, clearMessages } from '../storage.js';
 import { lanLogin, lanLogout, lanUser, lanActivate } from '../lan.js';
 import { DEFAULT_SERVER } from '../net-defaults.js';
+import { backupToServer } from '../backup-sync.js';
 import { ROLES, roleOf, applyRole, clearRole, isHex } from '../appearance.js';
 import { DEFAULT_MODEL, DEFAULT_LITE_MODEL, testKey, getUsage, ttsCooldownUntil, clearTtsCooldown, economyMode } from '../gemini.js';
 import { canSpeak, canListen, canRecord, canBrowserListen, speak, stopSpeaking, unlockAudio, voicesReady } from '../voice.js';
@@ -153,6 +154,8 @@ export async function mount(root) {
           <button class="text-btn" type="button" id="net-logout" hidden>خروج</button>
         </div>
         <p class="muted" id="net-login-state"></p>
+        <div class="text-btns"><button class="text-btn" type="button" id="net-backup">نسخ بيانات هذا الجهاز إلى خادم المؤسسة</button></div>
+        <p class="status" id="net-backup-msg" role="status"></p>
         <details>
           <summary>تفعيل حساب جديد (برمز من مدير الشبكة)</summary>
           <input id="net-act-user" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="اسم المستخدم">
@@ -1077,6 +1080,14 @@ async function bindNetwork(root) {
       $('#net-act-code').value = ''; $('#net-act-pass').value = '';
       show('تم تفعيل الحساب. سجّل الدخول الآن بكلمة السر التي اخترتها.');
     } catch (err) { show(err.message, false); }
+  });
+  $('#net-backup').addEventListener('click', async () => {
+    const m = $('#net-backup-msg');
+    m.textContent = 'أنسخ البيانات…'; m.className = 'status';
+    try {
+      const at = await backupToServer();
+      m.textContent = `تم النسخ إلى الخادم ✓ (${new Date(at).toLocaleString('ar')})`; m.className = 'status status--ok';
+    } catch (err) { m.textContent = err.message; m.className = 'status status--err'; }
   });
   $('#net-logout').addEventListener('click', async () => {
     await lanLogout();
