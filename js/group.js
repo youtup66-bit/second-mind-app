@@ -513,7 +513,7 @@ async function doPublishRooms() {
 // ---- مجموعات المحادثة: ينشئها أي عضو (لا نقاط منها، ولا تصل للمدير إن لم يكن فيها) ----
 // يضيف مباشرة من في وحدته وما تحتها، ومن هو أعلى منه يدعوه فينضم بنفسه.
 // enrich: صاحبها يسمح بأن تُثري منشوراتها عقل المؤسسة (A32)، ويُعلَم أعضاؤها بذلك
-export async function saveChat({ id, name, color, members: who = [], invited = [], enrich = false }) {
+export async function saveChat({ id, name, color, members: who = [], invited = [], enrich = false, net = 'cloud' }) {
   if (!me) throw new Error('لم تدخل إلى المؤسسة بعد.');
   name = String(name || '').trim().slice(0, 60);
   if (!name) throw new Error('اكتب اسم المجموعة.');
@@ -525,7 +525,7 @@ export async function saveChat({ id, name, color, members: who = [], invited = [
   // من يُضاف مباشرة: من جهاتي أو كان عضواً قبلاً؛ وغيرهم يُدعون
   const direct = [...new Set(who)].filter((u) => u !== me.uid && (ok.has(u) || was.has(u)));
   const inv = [...new Set([...invited, ...who.filter((u) => u !== me.uid && !direct.includes(u))])].filter((u) => !direct.includes(u) && members.has(u)).slice(0, 50);
-  const data = { name, color: color || '#c084fc', members: [me.uid, ...direct], invited: inv, kind: 'chat', owner: me.uid, enrich: !!enrich, at: F.serverTimestamp() };
+  const data = { name, color: color || '#c084fc', members: [me.uid, ...direct], invited: inv, kind: 'chat', owner: me.uid, enrich: !!enrich, net: net === 'lan' ? 'lan' : 'cloud', at: F.serverTimestamp() };
   await F.setDoc(F.doc(db, 'rooms', id), data);
   rooms.set(id, { ...data, at: undefined });
   emit('rooms');

@@ -372,6 +372,12 @@ function openEditor(root, g = null) {
         <input id="ge-find" placeholder="اكتب الاسم" autocomplete="off">
         <ul class="g-found" id="ge-found"></ul>
         <ul class="g-invited" id="ge-invited"></ul>` : ''}
+        <label class="g-type">نوع المحادثة
+          <select id="ge-type">
+            <option value="cloud" selected>☁️ نت (عبر الإنترنت)</option>
+            <option value="lan" disabled>شبكة داخلية (قريباً)</option>
+          </select>
+        </label>
         <label class="switch g-enrich"><input type="checkbox" id="ge-enrich" ${g?.enrich ? 'checked' : ''}><span>تُثري عقل المؤسسة<small>يصنّف المساعد عند رئيس القسم منشوراتها (سؤال، فكرة، قرار…) إن كان عضواً فيها. يظهر ذلك لكل الأعضاء.</small></span></label>
       </div>
       <p class="wa-note" id="ge-msg" hidden></p>
@@ -426,6 +432,7 @@ function openEditor(root, g = null) {
         members: [...el.querySelectorAll('.g-pick input:checked')].map((x) => x.value),
         invited: [...invited],
         enrich: $('#ge-enrich').checked,
+        net: 'cloud', // الكروب الداخلي يُفعَّل بعد بناء مسار الخادم
       });
       close();
       if (!g) location.hash = `#/chats?room=${encodeURIComponent(saved.id)}`;

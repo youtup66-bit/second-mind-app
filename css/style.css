@@ -1477,3 +1477,5 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 
 /* مؤشر الاتصال بالإنترنت في رأس المجموعة (الرسائل تمر عبر Firebase) */
 .g-net { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #38bdf822; color: #7dd3fc; white-space: nowrap; align-self: center; }
+.g-type { display: block; margin: 10px 0; font-size: 14px; }
+.g-type select { width: 100%; margin-top: 4px; padding: 8px; border-radius: 10px; }
