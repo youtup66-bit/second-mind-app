@@ -18,6 +18,8 @@ const ROOT = path.resolve(__dirname, '..'); // جذر المشروع (فيه ind
 const DATA = process.env.AQLI_DATA ? path.resolve(process.env.AQLI_DATA) : path.join(__dirname, 'data');
 const USERS_FILE = path.join(DATA, 'users.json');
 const TASKS_FILE = path.join(DATA, 'tasks.json');
+const STRUCTURE_FILE = path.join(DATA, 'structure.json');
+const MAX_STRUCTURE = 2 * 1024 * 1024; // 2MB
 const ADMIN_FILE = path.join(DATA, 'admin.json');
 const ADMIN_HTML = path.join(__dirname, 'admin.html');
 const STARTED = Date.now();
@@ -208,6 +210,32 @@ async function handleApi(req, res, pathname) {
 
   const user = userFromAuth(req);
   if (!user) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+
+  // الهيكل (الكرات والأعضاء وأماكنهم): يقرأه كل حساب مسجّل، ويكتبه المدير فقط
+  if (pathname === '/api/structure' && req.method === 'GET') {
+    let data = null;
+    try { data = JSON.parse(fs.readFileSync(STRUCTURE_FILE, 'utf8')); } catch { /* لا هيكل بعد */ }
+    return sendJson(res, 200, { ok: true, structure: data });
+  }
+  if (pathname === '/api/structure' && req.method === 'PUT') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'الهيكل يعدّله المدير فقط' });
+    const body = await readBody(req, MAX_STRUCTURE);
+    const st = body.structure;
+    if (!st || !Array.isArray(st.nodes) || typeof st.people !== 'object') return sendJson(res, 400, { ok: false, error: 'شكل الهيكل غير صحيح' });
+    if (!st.nodes.some((n) => n && n.id === 'root')) return sendJson(res, 400, { ok: false, error: 'الهيكل يحتاج الكرة الجذر' });
+    fs.mkdirSync(DATA, { recursive: true });
+    fs.writeFileSync(`${STRUCTURE_FILE}.tmp`, JSON.stringify({ ...st, savedAt: Date.now(), savedBy: user }));
+    fs.renameSync(`${STRUCTURE_FILE}.tmp`, STRUCTURE_FILE);
+    return sendJson(res, 200, { ok: true, savedAt: Date.now() });
+  }
+
+  // الأعضاء: من لهم حسابات على الخادم وأدوارهم ومكانهم
+  if (pathname === '/api/members' && req.method === 'GET') {
+    const all = users();
+    return sendJson(res, 200, { ok: true, members: Object.entries(all)
+      .filter(([, r]) => r.hash && !r.disabled)
+      .map(([u, r]) => ({ username: u, name: r.name || u, role: r.role || 'member', node: r.node || '' })) });
+  }
 
   if (pathname === '/api/me' && req.method === 'GET') {
     const rec = users()[user] || {};
