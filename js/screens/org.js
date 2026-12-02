@@ -142,7 +142,7 @@ async function renderLogin(root, err) {
         <button type="button" class="auth-bio" id="li-bio">الدخول بالبصمة</button>
         <p class="status" id="li-msg" role="status"></p>
         <p class="status" id="li-hint" role="status" hidden></p>
-        <div class="row"><button type="button" class="link-btn" id="li-forgot">نسيت كلمة المرور؟</button><button type="button" class="link-btn" id="li-hintbtn">تلميح كلمة المرور</button></div>
+        <div class="row"><button type="button" class="link-btn" id="li-act">لديّ مفتاح تفعيل</button><button type="button" class="link-btn" id="li-forgot">نسيت كلمة المرور؟</button><button type="button" class="link-btn" id="li-hintbtn">تلميح كلمة المرور</button></div>
       </form>
       ${exists && IS_DEV ? '<div class="dev-login"><button type="button" class="dev-login__btn" id="dev-btn" aria-label="أدوات المطوّر: الدخول بحساب تجريبي">DEV</button><div class="dev-login__list" id="dev-list" hidden></div></div>' : ''}
       <form class="card org-form" id="new-form" ${exists ? 'hidden' : ''}>
@@ -194,6 +194,7 @@ async function renderLogin(root, err) {
   }
   root.querySelector('#li-bio')?.addEventListener('click', () => setMsg(root.querySelector('#li-msg'), 'الدخول بالبصمة يُفعَّل مع الحاسوب المركزي.'));
   // حقل المفتاح يظهر فقط عندما يكتب المدير اسم حسابه (يُعرف الحساب من هذا الجهاز بعد أول دخول للمدير)
+  root.querySelector('#li-act')?.addEventListener('click', () => renderJoin(root, new URLSearchParams()));
   const liUser = root.querySelector('#li-user');
   const keyWrap = root.querySelector('#li-key-wrap');
   const syncKey = async () => {
@@ -304,14 +305,39 @@ function renderStranger(root) {
 }
 
 // ---- الانضمام برابط دعوة ----
+// شاشة إدخال مفتاح التفعيل الذي أرسله المدير (الموظف يكتبه بيده)
+function renderKeyEntry(root) {
+  root.innerHTML = `
+    <div class="org">
+      <div class="org-hero">
+        <div class="org-hero__icon" aria-hidden="true">🔑</div>
+        <h2>تفعيل حسابك</h2>
+        <p class="muted">اكتب مفتاح التفعيل الذي أرسله لك المدير، ثم تختار كلمة سرك.</p>
+      </div>
+      <form class="card org-form" id="key-form">
+        ${field('jk-key', 'مفتاح التفعيل', 'type="text" dir="ltr" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="16" required')}
+        <button class="btn" id="jk-go" type="submit">متابعة</button>
+        <p class="status" id="jk-msg" role="status"></p>
+      </form>
+    </div>`;
+  root.querySelector('#key-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const k = root.querySelector('#jk-key').value.trim().toUpperCase();
+    if (!k) return setMsg(root.querySelector('#jk-msg'), 'اكتب المفتاح.');
+    renderJoin(root, new URLSearchParams({ k }));
+  });
+}
+
 async function renderJoin(root, params) {
   // انضم للتو: الورقة معلّقة حتى تُعرض بعد أي إعادة رسم (تغيّر الدور يعيد الشاشة، والدعوة صارت مستخدمة)
   const pending = (() => { try { return JSON.parse(sessionStorage.getItem('sm-kit') || 'null'); } catch { return null; } })();
   if (pending) { showKit(root, pending); return; }
-  root.innerHTML = '<p class="muted org-wait">أفتح الدعوة…</p>';
+  const typed = params.get('k');
+  if (!typed) { renderKeyEntry(root); return; }
+  root.innerHTML = '<p class="muted org-wait">أتحقق من المفتاح…</p>';
   let inv;
   try {
-    inv = await readInvite(params);
+    inv = await readInvite(new URLSearchParams({ c: typed, ...(params.get('f') ? { f: params.get('f') } : {}) }));
     // دعوة صالحة وعلى الجهاز حساب آخر: نخرج منه لينضم المدعو بحسابه
     if ((await session().catch(() => null))?.user) await signOut();
   } catch (e) {

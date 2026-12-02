@@ -279,7 +279,8 @@ const b64 = (s) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').rep
 const unb64 = (s) => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/'))));
 export async function inviteLink(code) {
   const cfg = await cloudConfig();
-  const p = new URLSearchParams({ c: code, f: b64(JSON.stringify(cfg)) });
+  // الرابط يحمل إعداد المؤسسة فقط، والمفتاح يُرسل منفصلاً ويكتبه الموظف بيده
+  const p = new URLSearchParams({ f: b64(JSON.stringify(cfg)) });
   const { PUBLIC_BASE } = await import('./env.js');
   return `${PUBLIC_BASE}#/join?${p}`;
 }
@@ -287,7 +288,7 @@ export async function inviteLink(code) {
 // يقرأ رابط الدعوة: يحفظ إعداد المؤسسة منه ثم يجلب الاسم واسم المستخدم
 export async function readInvite(params) {
   const code = params.get('c');
-  const bad = new CloudError('رابط الدعوة غير صالح أو استُخدم من قبل. اطلب من المدير دعوة جديدة.', 'BAD_CODE');
+  const bad = new CloudError('المفتاح غير صالح أو استُخدم من قبل. اطلب من المدير مفتاحاً جديداً.', 'BAD_CODE');
   if (!code) throw bad;
   if (params.get('f')) {
     let cfg;
