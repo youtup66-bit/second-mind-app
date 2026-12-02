@@ -184,17 +184,24 @@ import('./tasks.js').then((t) => t.taskEvents.addEventListener('change', refresh
 groupEvents.addEventListener('members', refreshTaskBadge);
 
 async function refreshBadge() {
-  // تبويب المحادثات يحمل عدّاد الكروبات كلها (أعمال وأقسام ومحادثات)
+  // تبويب المحادثات يحمل عدّاد الكروبات كلها (أعمال وأقسام ومحادثات) مع المهام غير المقروءة
   for (const [route, kind] of [['chats', null]]) {
     const badge = document.querySelector(`.tabbar__item[data-route="${route}"] .tabbar__badge`);
     if (!badge) continue;
-    const n = await unreadCount(kind).catch(() => 0);
+    const tasksN = role ? await (await import('./tasks.js')).unseenCount().catch(() => 0) : 0;
+    const n = (await unreadCount(kind).catch(() => 0)) + tasksN;
     badge.textContent = n > 99 ? '99+' : String(n);
     badge.hidden = !n;
   }
 }
 groupEvents.addEventListener('message', refreshBadge);
 groupEvents.addEventListener('seen', refreshBadge);
+// مهمة جديدة: صوت + تحديث الشارة. وتغيّر المهام (قراءة أو وصول) يحدّث الشارة
+window.addEventListener('sm:task-new', async () => {
+  (await import('./sound.js')).chime();
+  refreshBadge();
+});
+import('./tasks.js').then((t) => t.taskEvents.addEventListener('change', refreshBadge));
 
 // المظهر: ألوان موحّدة من متغيّرات :root، ولون التمييز من الإعدادات (يشمل التطبيق كله)
 async function applyTheme() {

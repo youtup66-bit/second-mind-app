@@ -132,6 +132,8 @@ export async function onTaskMessage(x) {
       id: k.id, from: x.from, fromName: x.fromName, to: me.uid, toName: me.name, title: k.title || x.text, text: k.text || '',
       due: k.due || '', createdAt: x.sentAt || Date.now(), lastAt: Date.now(), status: 'received', updates: [], mine: false, unseen: true, room: k.room || '',
     });
+    // إشارة للتطبيق: وصلت مهمة جديدة (صوت وشارة)
+    window.dispatchEvent(new CustomEvent('sm:task-new', { detail: { title: k.title || x.text } }));
     // إشعار الاستلام للمرسل («وصلت»)
     relay([x.from], `📥 وصلت: ${k.title || ''}`, { kind: 'update', id: k.id, status: 'received' }).catch(() => {});
   } else if (k.kind === 'update') {
