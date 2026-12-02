@@ -20,6 +20,9 @@
   .ok { color:var(--ok); } .err { color:var(--err); }
   .ltr { direction:ltr; font-family:ui-monospace,Consolas,monospace; }
   .hidden { display:none; }
+  h2.sec { font-size:16px; margin:0 0 8px; }
+  .btn-sm { padding:6px 10px; font-size:14px; }
+  .pill { font-size:13px; padding:2px 8px; border-radius:999px; background:#00000012; }
 </style>
 </head>
 <body>
@@ -36,7 +39,26 @@
   <section id="panel" class="hidden">
     <div class="card" id="status"></div>
     <div class="card">
-      <p class="muted" style="margin:0">الحسابات والنسخ والتحديث تأتي في المراحل التالية.</p>
+      <h2 class="sec">إنشاء حساب موظف</h2>
+      <p class="muted">يُنشأ رمز تفعيل لمرة واحدة، صالح ٤٨ ساعة. أعطه للموظف مع رابط التطبيق، فيختار كلمة سره بنفسه.</p>
+      <input id="nu" dir="ltr" autocapitalize="none" placeholder="اسم المستخدم (إنجليزي)">
+      <div style="margin-top:10px"><button id="mk" type="button">إنشاء رمز التفعيل</button></div>
+      <div id="codebox" class="hidden" style="margin-top:12px">
+        <p class="muted" style="margin:0">رمز التفعيل لـ <b id="cuser" class="ltr"></b> (يظهر مرة واحدة):</p>
+        <p id="ccode" class="ltr" style="font-size:24px;font-weight:700;letter-spacing:2px;margin:8px 0"></p>
+        <button id="cp" type="button" style="background:#555">نسخ الرمز</button>
+      </div>
+      <p id="cmsg" class="status"></p>
+    </div>
+    <div class="card">
+      <h2 class="sec">الحسابات</h2>
+      <div id="users" class="muted">...</div>
+    </div>
+    <div class="card">
+      <h2 class="sec">النسخ الاحتياطي</h2>
+      <button id="bk" type="button">نسخ الآن</button>
+      <p id="bmsg" class="status"></p>
+      <div id="blist" class="muted" style="margin-top:8px"></div>
     </div>
     <button id="logout" type="button" style="background:#555">خروج</button>
   </section>
@@ -74,10 +96,35 @@ async function loadStatus() {
     row('مجلد البيانات', s.dataDir, true);
 }
 
+async function loadUsers() {
+  const d = await api('/admin/api/users');
+  if (!d.users.length) { $('#users').textContent = 'لا توجد حسابات بعد.'; return; }
+  $('#users').innerHTML = d.users.map((u) => {
+    const state = u.disabled ? 'معطّل' : u.active ? 'مفعّل' : u.pendingInvite ? 'بانتظار التفعيل' : 'منتهي التفعيل';
+    const btn = u.disabled
+      ? `<button class="btn-sm" data-en="${esc(u.username)}" type="button">تفعيل الحساب</button>`
+      : `<button class="btn-sm" data-dis="${esc(u.username)}" type="button" style="background:#b03a48">تعطيل</button>`;
+    return `<div class="row"><span><b class="ltr">${esc(u.username)}</b> <span class="pill">${state}</span></span>${btn}</div>`;
+  }).join('');
+  document.querySelectorAll('[data-dis],[data-en]').forEach((b) => b.addEventListener('click', async () => {
+    const name = b.dataset.dis || b.dataset.en;
+    await api('/admin/api/users/disable', { method: 'POST', body: JSON.stringify({ username: name, disabled: !!b.dataset.dis }) });
+    loadUsers();
+  }));
+}
+
+async function loadBackups() {
+  const d = await api('/admin/api/backups');
+  $('#blist').innerHTML = `<div class="ltr" style="direction:ltr">${esc(d.dest)}</div>` +
+    (d.list.length ? d.list.map((n) => `<div class="ltr">${esc(n)}</div>`).join('') : '<div>لا توجد نسخ بعد.</div>');
+}
+
 function showPanel() {
   $('#login').classList.add('hidden');
   $('#panel').classList.remove('hidden');
   loadStatus().catch((e) => { $('#status').innerHTML = `<p class="err">${esc(e.message)}</p>`; });
+  loadUsers().catch((e) => { $('#users').textContent = e.message; });
+  loadBackups().catch(() => {});
 }
 
 function logout() {
@@ -97,6 +144,31 @@ $('#go').addEventListener('click', async () => {
 });
 $('#pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#go').click(); });
 $('#logout').addEventListener('click', logout);
+
+$('#mk').addEventListener('click', async () => {
+  const name = $('#nu').value.trim();
+  $('#cmsg').textContent = ''; $('#codebox').classList.add('hidden');
+  if (!name) { $('#cmsg').textContent = 'اكتب اسم المستخدم.'; $('#cmsg').className = 'status err'; return; }
+  try {
+    const r = await api('/admin/api/users', { method: 'POST', body: JSON.stringify({ username: name }) });
+    $('#cuser').textContent = r.username; $('#ccode').textContent = r.code;
+    $('#codebox').classList.remove('hidden');
+    $('#nu').value = '';
+    loadUsers();
+  } catch (e) { $('#cmsg').textContent = e.message; $('#cmsg').className = 'status err'; }
+});
+$('#cp').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('#ccode').textContent); $('#cmsg').textContent = 'نُسخ الرمز ✓'; $('#cmsg').className = 'status ok'; }
+  catch { $('#cmsg').textContent = 'حدّد الرمز وانسخه يدوياً.'; $('#cmsg').className = 'status err'; }
+});
+$('#bk').addEventListener('click', async () => {
+  $('#bmsg').textContent = 'أنسخ…'; $('#bmsg').className = 'status';
+  try {
+    const r = await api('/admin/api/backup', { method: 'POST' });
+    $('#bmsg').textContent = r.message || 'تم'; $('#bmsg').className = 'status ok';
+    loadBackups();
+  } catch (e) { $('#bmsg').textContent = e.message; $('#bmsg').className = 'status err'; }
+});
 
 if (token) showPanel();
 </script>

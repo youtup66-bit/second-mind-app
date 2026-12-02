@@ -107,7 +107,7 @@ async function handleApi(req, res, pathname) {
     const f = failures.get(name);
     if (f && f.until > Date.now()) return sendJson(res, 429, { ok: false, error: 'locked' });
     const rec = users()[name];
-    if (!rec || !pass || !checkPassword(pass, rec)) {
+    if (!rec || rec.disabled || !pass || !checkPassword(pass, rec)) {
       const expired = f && f.until > 0 && f.until <= Date.now(); // انتهى القفل: نبدأ العدّ من جديد
       const n = (f && !expired ? f.n : 0) + 1;
       failures.set(name, { n, until: n >= 8 ? Date.now() + LOCK_MS : 0 });
@@ -129,7 +129,7 @@ async function handleApi(req, res, pathname) {
     const all = users();
     const rec = all[name];
     const pending = rec && rec.invite;
-    const valid = pending && pending.exp > Date.now() && checkPassword(code, pending.code) && pass.length >= 6;
+    const valid = pending && !rec.disabled && pending.exp > Date.now() && checkPassword(code, pending.code) && pass.length >= 6;
     if (!valid) {
       const expired = f && f.until > 0 && f.until <= Date.now();
       const n = (f && !expired ? f.n : 0) + 1;
@@ -217,6 +217,58 @@ async function handleAdmin(req, res, pathname) {
       dataDir: DATA,
     });
   }
+  // ---- الحسابات ----
+  if (pathname === '/admin/api/users' && req.method === 'GET') {
+    const all = users();
+    return sendJson(res, 200, { ok: true, users: Object.entries(all).map(([u, r]) => ({
+      username: u,
+      created: r.created || 0,
+      active: !!r.hash && !r.disabled,
+      disabled: !!r.disabled,
+      pendingInvite: !!(r.invite && r.invite.exp > Date.now()),
+      inviteExp: r.invite ? r.invite.exp : 0,
+    })) });
+  }
+  if (pathname === '/admin/api/users' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{2,32}$/.test(name)) return sendJson(res, 400, { ok: false, error: 'اسم المستخدم بالإنجليزية والأرقام (٢ إلى ٣٢ حرفاً)' });
+    const all = users();
+    if (all[name] && all[name].hash) return sendJson(res, 409, { ok: false, error: 'هذا الحساب موجود ومفعّل' });
+    const code = crypto.randomBytes(5).toString('hex').toUpperCase(); // ١٠ أحرف، تُعرض مرة واحدة
+    all[name] = { ...(all[name] || { created: Date.now() }), invite: { code: hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 } };
+    writeJson(USERS_FILE, all);
+    return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
+  }
+  if (pathname === '/admin/api/users/disable' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body.username || '').trim().toLowerCase();
+    const all = users();
+    if (!all[name]) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود' });
+    all[name].disabled = !!body.disabled;
+    writeJson(USERS_FILE, all);
+    return sendJson(res, 200, { ok: true, username: name, disabled: all[name].disabled });
+  }
+
+  // ---- النسخ الاحتياطي ----
+  const backupDir = () => process.env.AQLI_BACKUPS || path.join(os.homedir(), 'Documents', 'aqli-backups');
+  if (pathname === '/admin/api/backups' && req.method === 'GET') {
+    const dir = backupDir();
+    let list = [];
+    try { list = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse().slice(0, 10); } catch { /* لا مجلد بعد */ }
+    return sendJson(res, 200, { ok: true, dest: dir, list });
+  }
+  if (pathname === '/admin/api/backup' && req.method === 'POST') {
+    if (process.platform !== 'win32') return sendJson(res, 400, { ok: false, error: 'النسخ من اللوحة متاح على Windows فقط' });
+    const script = path.join(__dirname, 'backup.ps1');
+    const out = await new Promise((resolve) => {
+      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+        { env: { ...process.env, AQLI_DATA: DATA }, timeout: 120000 },
+        (err, stdout, stderr) => resolve(err ? { ok: false, text: String(stderr || err.message) } : { ok: true, text: String(stdout).trim() }));
+    });
+    return sendJson(res, out.ok ? 200 : 500, { ok: out.ok, message: out.text });
+  }
+
   return sendJson(res, 404, { ok: false, error: 'not found' });
 }
 
