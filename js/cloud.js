@@ -24,7 +24,14 @@ export function parseFirebaseConfig(text) {
   return cfg;
 }
 
-export const cloudConfig = () => getSetting('cloud', null); // { apiKey, authDomain, projectId, appId }
+import { ORG_DEFAULT_TEXT } from './org-default.js';
+// الإعداد المحفوظ على الجهاز يتقدم، وإن لم يوجد نستعمل الإعداد المضمّن في التطبيق (إن وُجد)
+export async function cloudConfig() {
+  const saved = await getSetting('cloud', null);
+  if (saved) return saved;
+  if (!ORG_DEFAULT_TEXT) return null;
+  try { return parseFirebaseConfig(ORG_DEFAULT_TEXT); } catch { return null; }
+} // { apiKey, authDomain, projectId, appId }
 export async function setCloudConfig(cfg) {
   const c = typeof cfg === 'string' ? parseFirebaseConfig(cfg) : parseFirebaseConfig(JSON.stringify(cfg));
   const old = await cloudConfig();

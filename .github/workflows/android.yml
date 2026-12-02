@@ -40,6 +40,23 @@ jobs:
           # إصدار الصفحة المضمّنة (يُقارن به التحديث من داخل التطبيق)
           grep -o 'const VERSION = [0-9]*' sw.js | grep -o '[0-9]*$' > android/app/src/main/assets/app/version.txt
 
+      - name: حقن إعداد Firebase من السر (لا يُحفظ في المستودع)
+        env:
+          FIREBASE_CONFIG: ${{ secrets.FIREBASE_CONFIG }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json
+          txt = os.environ.get('FIREBASE_CONFIG', '').strip()
+          if not txt:
+              print('السر FIREBASE_CONFIG غير موجود، لا حقن')
+          else:
+              for f in ["android/app/src/main/assets/app/js/org-default.js"]:
+                  if os.path.exists(f):
+                      s = open(f, encoding='utf-8').read()
+                      s = s.replace('export const ORG_DEFAULT_TEXT = "";', 'export const ORG_DEFAULT_TEXT = ' + json.dumps(txt, ensure_ascii=False) + ';')
+                      open(f, 'w', encoding='utf-8').write(s)
+                      print('حُقن في', f)
+          PYEOF
       - name: مفتاح التوقيع
         env:
           KS: ${{ secrets.APK_KEYSTORE_B64 }}

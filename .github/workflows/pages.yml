@@ -25,6 +25,23 @@ jobs:
       - uses: actions/checkout@v4
         with: { ref: dev, path: devsrc }
         continue-on-error: true
+      - name: حقن إعداد Firebase من السر (لا يُحفظ في المستودع)
+        env:
+          FIREBASE_CONFIG: ${{ secrets.FIREBASE_CONFIG }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json
+          txt = os.environ.get('FIREBASE_CONFIG', '').strip()
+          if not txt:
+              print('السر FIREBASE_CONFIG غير موجود، لا حقن')
+          else:
+              for f in ["site/js/org-default.js", "devsrc/js/org-default.js"]:
+                  if os.path.exists(f):
+                      s = open(f, encoding='utf-8').read()
+                      s = s.replace('export const ORG_DEFAULT_TEXT = "";', 'export const ORG_DEFAULT_TEXT = ' + json.dumps(txt, ensure_ascii=False) + ';')
+                      open(f, 'w', encoding='utf-8').write(s)
+                      print('حُقن في', f)
+          PYEOF
       - name: Assemble live + dev
         run: |
           rm -rf site/.git site/.github
