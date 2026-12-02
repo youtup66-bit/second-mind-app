@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لوحة الإدارة</title>
+<style>
+  :root { --bg:#0b1020; --card:#151b2e; --text:#e8ecf7; --muted:#8a94b2; --accent:#7c5cff; --ok:#3ddc97; --err:#ff6b7a; }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg:#f4f6fb; --card:#fff; --text:#1b2140; --muted:#6b7591; } }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,Tahoma,sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:20px 16px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .card { background:var(--card); border-radius:14px; padding:16px; margin-bottom:12px; }
+  .row { display:flex; justify-content:space-between; gap:12px; padding:8px 0; border-bottom:1px solid #00000015; }
+  .row:last-child { border-bottom:0; }
+  .muted { color:var(--muted); font-size:14px; }
+  input { width:100%; box-sizing:border-box; padding:10px; border-radius:10px; border:1px solid #00000022; background:var(--bg); color:var(--text); font-size:16px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:10px 16px; font-size:16px; cursor:pointer; }
+  .status { min-height:20px; margin-top:8px; }
+  .ok { color:var(--ok); } .err { color:var(--err); }
+  .ltr { direction:ltr; font-family:ui-monospace,Consolas,monospace; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>لوحة إدارة خادم عقلي الثاني</h1>
+
+  <section id="login" class="card">
+    <p class="muted">أدخل كلمة سر اللوحة. تعمل اللوحة من هذا الكمبيوتر فقط.</p>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="كلمة السر">
+    <div style="margin-top:10px"><button id="go" type="button">دخول</button></div>
+    <p id="lmsg" class="status err"></p>
+  </section>
+
+  <section id="panel" class="hidden">
+    <div class="card" id="status"></div>
+    <div class="card">
+      <p class="muted" style="margin:0">الحسابات والنسخ والتحديث تأتي في المراحل التالية.</p>
+    </div>
+    <button id="logout" type="button" style="background:#555">خروج</button>
+  </section>
+</main>
+<script>
+const $ = (q) => document.querySelector(q);
+let token = sessionStorage.getItem('adminToken') || '';
+
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/admin/api/login') { logout(); throw new Error('انتهت الجلسة، سجّل الدخول من جديد.'); }
+  if (!res.ok) throw new Error(data.error === 'bad password' ? 'كلمة السر غير صحيحة.' : 'تعذّر تنفيذ الطلب.');
+  return data;
+}
+
+function row(label, value, ltr = false) {
+  return `<div class="row"><span class="muted">${esc(label)}</span><b class="${ltr ? 'ltr' : ''}">${esc(value)}</b></div>`;
+}
+
+async function loadStatus() {
+  const s = await api('/admin/api/status');
+  $('#status').innerHTML =
+    row('الاسم', s.name, true) +
+    row('الفرع', s.branch, true) +
+    row('الإصدار', s.version, true) +
+    row('الالتزام', s.commit, true) +
+    row('المنفذ', s.port, true) +
+    row('عناوين الشبكة', s.ips.join('، ') || 'لا يوجد', true) +
+    row('مدة التشغيل (دقيقة)', s.uptimeMin) +
+    row('عدد الحسابات', s.users) +
+    row('عدد المهام', s.tasks) +
+    row('مجلد البيانات', s.dataDir, true);
+}
+
+function showPanel() {
+  $('#login').classList.add('hidden');
+  $('#panel').classList.remove('hidden');
+  loadStatus().catch((e) => { $('#status').innerHTML = `<p class="err">${esc(e.message)}</p>`; });
+}
+
+function logout() {
+  token = ''; sessionStorage.removeItem('adminToken');
+  $('#panel').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+}
+
+$('#go').addEventListener('click', async () => {
+  $('#lmsg').textContent = '';
+  try {
+    const r = await api('/admin/api/login', { method: 'POST', body: JSON.stringify({ password: $('#pw').value }) });
+    token = r.token; sessionStorage.setItem('adminToken', token);
+    $('#pw').value = '';
+    showPanel();
+  } catch (e) { $('#lmsg').textContent = e.message; $('#lmsg').className = 'status err'; }
+});
+$('#pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#go').click(); });
+$('#logout').addEventListener('click', logout);
+
+if (token) showPanel();
+</script>
+</body>
+</html>

@@ -7,6 +7,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
+const { execFile } = require('child_process');
 
 const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.HOST || '0.0.0.0'; // يستقبل من الشبكة المحلية
@@ -15,6 +17,11 @@ const ROOT = path.resolve(__dirname, '..'); // جذر المشروع (فيه ind
 const DATA = process.env.AQLI_DATA ? path.resolve(process.env.AQLI_DATA) : path.join(__dirname, 'data');
 const USERS_FILE = path.join(DATA, 'users.json');
 const TASKS_FILE = path.join(DATA, 'tasks.json');
+const ADMIN_FILE = path.join(DATA, 'admin.json');
+const ADMIN_HTML = path.join(__dirname, 'admin.html');
+const STARTED = Date.now();
+const LOCAL = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const adminSessions = new Map(); // token -> exp
 const VERSION = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/const VERSION = (\d+)/)?.[1] || '0';
 const MAX_BODY = 1024 * 1024; // 1MB
 const MAX_TASKS = 500;
@@ -158,9 +165,71 @@ async function handleApi(req, res, pathname) {
   return sendJson(res, 404, { ok: false, error: 'not found' });
 }
 
+// ---------- لوحة الإدارة ----------
+function adminRec() { return readJson(ADMIN_FILE, null); }
+function adminUser(req) {
+  const m = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '');
+  if (!m) return false;
+  const exp = adminSessions.get(m[1]);
+  if (!exp || exp < Date.now()) { adminSessions.delete(m[1]); return false; }
+  return true;
+}
+function git(args) {
+  return new Promise((resolve) => {
+    execFile('git', args, { cwd: ROOT, timeout: 8000 }, (err, out) => resolve(err ? '' : String(out).trim()));
+  });
+}
+async function handleAdmin(req, res, pathname) {
+  if (pathname === '/admin' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(fs.readFileSync(ADMIN_HTML));
+  }
+  if (pathname === '/admin/api/login' && req.method === 'POST') {
+    const body = await readBody(req);
+    const rec = adminRec();
+    if (!rec || !checkPassword(String(body.password || ''), rec)) {
+      return sendJson(res, 401, { ok: false, error: 'bad password' });
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    adminSessions.set(token, Date.now() + 8 * 3600 * 1000);
+    return sendJson(res, 200, { ok: true, token });
+  }
+  if (!adminUser(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  if (pathname === '/admin/api/status' && req.method === 'GET') {
+    const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const commit = await git(['rev-parse', '--short', 'HEAD']);
+    const ips = [];
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const i of list || []) if (i.family === 'IPv4' && !i.internal) ips.push(i.address);
+    }
+    const all = allTasks();
+    return sendJson(res, 200, {
+      ok: true,
+      name: 'aqli-server',
+      version: VERSION,
+      branch: branch || 'غير معروف',
+      commit: commit || '',
+      port: PORT,
+      ips,
+      uptimeMin: Math.floor((Date.now() - STARTED) / 60000),
+      users: Object.keys(users()).length,
+      tasks: Object.values(all).reduce((n, list) => n + (Array.isArray(list) ? list.length : 0), 0),
+      dataDir: DATA,
+    });
+  }
+  return sendJson(res, 404, { ok: false, error: 'not found' });
+}
+
 // ---------- الخادم ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+
+  // ---- لوحة الإدارة: من الكمبيوتر نفسه فقط ----
+  if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+    if (!LOCAL.has(req.socket.remoteAddress)) { res.writeHead(403); res.end('forbidden'); return; }
+    try { return await handleAdmin(req, res, url.pathname); }
+    catch (err) { return sendJson(res, err.status || 500, { ok: false, error: err.status ? err.message : 'server error' }); }
+  }
 
   if (url.pathname.startsWith('/api/')) {
     try { return await handleApi(req, res, url.pathname); }
@@ -191,6 +260,14 @@ const server = http.createServer(async (req, res) => {
 });
 
 // أمر إنشاء الحساب من الطرفية (لا يمر عبر الشبكة)
+if (process.argv[2] === 'setadmin') {
+  const pass = String(process.argv[3] || '');
+  if (pass.length < 8) { console.log('الاستعمال: node server/server.js setadmin <كلمة_سر_٨_أحرف_على_الأقل>'); process.exit(1); }
+  writeJson(ADMIN_FILE, { ...hashPassword(pass), created: Date.now() });
+  console.log('تم ضبط كلمة سر لوحة الإدارة.');
+  process.exit(0);
+}
+
 if (process.argv[2] === 'invite') {
   const name = String(process.argv[3] || '').trim().toLowerCase();
   if (!/^[a-z0-9._-]{2,32}$/.test(name)) {
