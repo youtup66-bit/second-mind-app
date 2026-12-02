@@ -195,6 +195,16 @@ async function refreshBadge() {
   }
 }
 groupEvents.addEventListener('message', refreshBadge);
+// صوت للرسائل الواردة الحديثة فقط (لا للرسائل المرسلة من هذا الجهاز ولا للقديمة عند التحميل)، مرة كل ثانيتين
+let lastMsgChime = 0;
+groupEvents.addEventListener('message', async (e) => {
+  const m = e.detail?.msg;
+  if (!m || m.mine || !role) return;
+  if (Date.now() - (m.sentAt || 0) > 60000) return;
+  if (Date.now() - lastMsgChime < 2000) return;
+  lastMsgChime = Date.now();
+  (await import('./sound.js')).chime();
+});
 groupEvents.addEventListener('seen', refreshBadge);
 // مهمة جديدة: صوت + تحديث الشارة. وتغيّر المهام (قراءة أو وصول) يحدّث الشارة
 window.addEventListener('sm:task-new', async () => {
