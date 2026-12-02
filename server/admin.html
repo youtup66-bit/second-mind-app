@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>لوحة الإدارة</title>
+<link rel="manifest" href="/admin/manifest.webmanifest">
+<meta name="theme-color" content="#0b1020">
+<meta name="mobile-web-app-capable" content="yes">
 <style>
   :root { --bg:#0b1020; --card:#151b2e; --text:#e8ecf7; --muted:#8a94b2; --accent:#7c5cff; --ok:#3ddc97; --err:#ff6b7a; }
   @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg:#f4f6fb; --card:#fff; --text:#1b2140; --muted:#6b7591; } }
@@ -66,6 +69,8 @@
 <script>
 const $ = (q) => document.querySelector(q);
 let token = sessionStorage.getItem('adminToken') || '';
+// عامل الخدمة شرط التثبيت كتطبيق (يعمل فقط من localhost)
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin' }).catch(() => {});
 
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
 

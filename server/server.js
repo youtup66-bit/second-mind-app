@@ -233,6 +233,23 @@ function git(args) {
   });
 }
 async function handleAdmin(req, res, pathname) {
+  // تثبيت اللوحة كتطبيق على الكمبيوتر: بيان التطبيق وعامل خدمة بسيط (مطلوبان للتثبيت)
+  if (pathname === '/admin/manifest.webmanifest' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return res.end(JSON.stringify({
+      name: 'لوحة إدارة عقلي الثاني', short_name: 'الإدارة', lang: 'ar', dir: 'rtl',
+      start_url: '/admin', scope: '/admin', display: 'standalone',
+      background_color: '#0b1020', theme_color: '#0b1020',
+      icons: [
+        { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+        { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+      ],
+    }));
+  }
+  if (pathname === '/admin/sw.js' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return res.end("self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\nself.addEventListener('fetch', (e) => { if (e.request.method === 'GET') e.respondWith(fetch(e.request)); });");
+  }
   if (pathname === '/admin' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end(fs.readFileSync(ADMIN_HTML));
