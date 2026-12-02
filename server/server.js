@@ -4,6 +4,7 @@
 // إنشاء حساب:       node server/server.js adduser <اسم_المستخدم> <كلمة_المرور>
 // المنفذ الافتراضي 8080 (PORT=8443 node server/server.js). بيانات الخادم في server/data/ (لا تُرفع إلى Git).
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -343,7 +344,7 @@ async function handleAdmin(req, res, pathname) {
 }
 
 // ---------- الخادم ----------
-const server = http.createServer(async (req, res) => {
+const handler = async (req, res) => {
   const url = new URL(req.url, 'http://x');
 
   // ---- لوحة الإدارة: من الكمبيوتر نفسه فقط ----
@@ -379,7 +380,11 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(req.method === 'HEAD' ? undefined : data);
   });
-});
+};
+const server = http.createServer(handler);
+// HTTPS اختياري: يُفعَّل بمتغير AQLI_PFX (ملف الشهادة) وAQLI_PFX_PASS (كلمة سره)
+const TLS_PFX = process.env.AQLI_PFX;
+const tlsServer = TLS_PFX ? https.createServer({ pfx: fs.readFileSync(TLS_PFX), passphrase: process.env.AQLI_PFX_PASS || '' }, handler) : null;
 
 // أمر إنشاء الحساب من الطرفية (لا يمر عبر الشبكة)
 if (process.argv[2] === 'setadmin') {
@@ -423,4 +428,8 @@ if (process.argv[2] === 'adduser') {
     console.log(`عقلي الثاني: الخادم يعمل على http://${HOST === '0.0.0.0' ? '<عنوان-الجهاز>' : HOST}:${PORT}`);
     console.log(`فحص الاتصال: http://<عنوان-الجهاز>:${PORT}/health`);
   });
+  if (tlsServer) {
+    const HTTPS_PORT = Number(process.env.AQLI_HTTPS_PORT) || 8443;
+    tlsServer.listen(HTTPS_PORT, HOST, () => console.log(`HTTPS يعمل على https://<عنوان-الجهاز>:${HTTPS_PORT}`));
+  }
 }

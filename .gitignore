@@ -4,3 +4,4 @@ apk/build/
 apk/.gradle/
 android/app/src/main/assets/
 server/data/
+server/certs/
