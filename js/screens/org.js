@@ -193,24 +193,19 @@ async function renderLogin(root, err) {
     });
   }
   root.querySelector('#li-bio')?.addEventListener('click', () => setMsg(root.querySelector('#li-msg'), 'الدخول بالبصمة يُفعَّل مع الحاسوب المركزي.'));
-  // حقل المفتاح يظهر فقط عندما يكتب المدير اسم حسابه (يُعرف الحساب من هذا الجهاز بعد أول دخول للمدير)
+  // حقل مفتاح Gemini للمدير فقط: لا يظهر إلا بعد أن يتأكد الخادم أن الحساب مدير (لا يُعرض لأي موظف)
   root.querySelector('#li-act')?.addEventListener('click', () => renderJoin(root, new URLSearchParams()));
   const liUser = root.querySelector('#li-user');
   const keyWrap = root.querySelector('#li-key-wrap');
-  const syncKey = async () => {
-    const mgr = await getSetting('managerUser', '');
-    keyWrap.hidden = !(mgr && liUser.value.trim() === mgr);
-  };
-  liUser.addEventListener('input', syncKey);
-  syncKey();
+  keyWrap.hidden = true;
   root.querySelector('#login-form').addEventListener('submit', busyButton(liBtn, async () => {
     const user = liUser.value.trim();
     const keyField = root.querySelector('#li-key');
     const keyShown = !keyWrap.hidden;
-    if (keyShown && !keyField.value.trim()) { setMsg(root.querySelector('#li-msg'), 'حساب المدير يحتاج مفتاح Gemini مع الاسم وكلمة المرور.'); return; }
     try {
       const s = await signIn(user, root.querySelector('#li-pass').value);
       if (s?.member?.role === 'manager') {
+        // حساب المدير بلا مفتاح على هذا الجهاز: نطلبه الآن (بعد التحقق من الدور)
         await setSetting('managerUser', user);
         if (keyField.value.trim()) await setSetting('geminiApiKey', keyField.value.trim());
         // حساب المدير بلا مفتاح على هذا الجهاز: لا نفتح الشاشات قبل أن يُدخله
