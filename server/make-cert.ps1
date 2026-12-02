@@ -1,4 +1,4 @@
-# إنشاء شهادة HTTPS داخلية لخادم عقلي الثاني (مرة واحدة).
+﻿# إنشاء شهادة HTTPS داخلية لخادم عقلي الثاني (مرة واحدة).
 # الاستعمال (PowerShell كمسؤول):  powershell -ExecutionPolicy Bypass -File server\make-cert.ps1 -Ip 192.168.2.250
 # ينتج: server\certs\server.pfx (مفتاح الخادم) و server\certs\aqli-ca.cer (الشهادة التي تُثبَّت على الأجهزة)
 param(
