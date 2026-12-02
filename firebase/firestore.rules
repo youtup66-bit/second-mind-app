@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // عقلي الثاني: قواعد حماية المؤسسة على Firestore
-// إصدار القواعد: 14 (انتهاء صلاحية الدعوات بعد ٤٨ ساعة)
+// إصدار القواعد: 15 (نوع المحادثة: نت أو شبكة داخلية)
 // المرحلة ١: الحسابات (المدير، والموظفون، والدعوات)
 //
 // انسخ هذا الملف كاملاً في Firebase ← Firestore Database ← Rules، ثم اضغط Publish.
@@ -182,8 +182,9 @@ service cloud.firestore {
       }
       function chatOk(d) {
         return roomId.matches('c_[a-z0-9]{6,20}')
-          && d.keys().hasOnly(['name', 'color', 'members', 'invited', 'kind', 'owner', 'enrich', 'at'])
+          && d.keys().hasOnly(['name', 'color', 'members', 'invited', 'kind', 'owner', 'enrich', 'net', 'at'])
           && (!('enrich' in d) || d.enrich is bool)
+          && (!('net' in d) || d.net in ['cloud', 'lan'])
           && d.kind == 'chat' && text(d.name, 60) && d.color is string && d.color.size() <= 9
           && d.owner == request.auth.uid && request.auth.uid in d.members
           && d.members is list && d.members.size() <= 256
