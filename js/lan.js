@@ -14,6 +14,7 @@ async function base() {
   return b;
 }
 export const lanToken = () => getSetting('lanToken', '');
+export const lanMe = () => call('GET', '/api/me');
 export const lanBase = () => base();
 export async function lanUser() {
   return (await getSetting('lanUser', '')) || '';

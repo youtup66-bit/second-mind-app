@@ -25,6 +25,23 @@ export function parseFirebaseConfig(text) {
 }
 
 import { ORG_DEFAULT_TEXT } from './org-default.js';
+import { lanOn, lanToken, lanLogin, lanLogout, lanMe } from './lan.js';
+
+// ---- وضع الشبكة الداخلية: الجلسة من خادم المؤسسة لا من Firebase ----
+// نُعيد للتطبيق الشكل نفسه الذي يتوقعه (member.role = manager | employee)، والدور الداخلي في title
+async function lanSession() {
+  if (!(await lanToken().catch(() => ''))) { cacheRole(null); await setSettingsAccount(null); return null; }
+  let me;
+  try { me = await lanMe(); } catch { cacheRole(null); await setSettingsAccount(null); return null; }
+  const s = {
+    user: { id: me.user },
+    member: { role: me.role === 'manager' ? 'manager' : 'employee', display_name: me.name || me.user, title: me.role, node: me.node || '' },
+    org: { name: await getSetting('lanOrgName', 'المؤسسة') },
+  };
+  await setSettingsAccount(me.user, s.member.role);
+  cacheRole(s);
+  return s;
+}
 // الإعداد المحفوظ على الجهاز يتقدم، وإن لم يوجد نستعمل الإعداد المضمّن في التطبيق (إن وُجد)
 export async function cloudConfig() {
   const saved = await getSetting('cloud', null);
@@ -131,6 +148,7 @@ const memberShape = (id, d) => d && ({
 
 // يعيد { user, member, org } أو null
 export async function session() {
+  if (await lanOn().catch(() => false)) return lanSession();
   if (!(await cloudConfig())) { await setSettingsAccount(null); return null; }
   const { auth, db, F } = await api();
   await auth.authStateReady();
@@ -159,6 +177,7 @@ export async function orgExists() {
 
 // الدخول باسم المستخدم، أو بالبريد الحقيقي لمن ربطه للاستعادة (رئيس القسم)
 export async function signIn(username, password) {
+  if (await lanOn().catch(() => false)) { await lanLogin(username, password); return lanSession(); }
   const { auth, A } = await api();
   const email = String(username || '').includes('@') ? String(username).trim() : toEmail(username);
   await run(() => A.signInWithEmailAndPassword(auth, email, password));
@@ -201,6 +220,7 @@ export async function sendReset(email) {
 
 export async function signOut() {
   window.dispatchEvent(new Event('sm:signout'));
+  if (await lanOn().catch(() => false)) await lanLogout().catch(() => {});
   if (fb) await fb.A.signOut(fb.auth).catch(() => {});
   cacheRole(null);
   await setSettingsAccount(null);
