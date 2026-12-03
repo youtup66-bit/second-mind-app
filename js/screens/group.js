@@ -34,6 +34,24 @@ let cleanup = [];
 // mode: 'work' منشورات الأعمال (العامة ومجموعات الكرات) · 'chat' مجموعات المحادثة
 // المحادثة تضم الآن الكروبات كلها: الأعمال صارت قسماً «الأقسام» فيها
 export const mount = (root) => mountMode(root, 'chat');
+// اختيار دقة الصورة قبل إرسالها: 720 افتراضياً، أو 1080 لوضوح أعلى (يُرجع null عند الإلغاء)
+function pickSize() {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'size-pick';
+    box.innerHTML = `<div class="size-pick__card"><b>دقة الصورة</b>
+      <button type="button" data-s="720">720 (الافتراضية)</button>
+      <button type="button" data-s="1080">1080 (أوضح)</button>
+      <button type="button" data-s="cancel">إلغاء</button></div>`;
+    box.addEventListener('click', (e) => {
+      const v = e.target.dataset.s;
+      if (!v) return;
+      box.remove();
+      resolve(v === 'cancel' ? null : Number(v));
+    });
+    document.body.appendChild(box);
+  });
+}
 export async function mountMode(root, mode) {
   const base = '#/chats';
   const tabParam = new URLSearchParams(location.hash.split('?')[1] || '').get('tab');
@@ -225,8 +243,10 @@ export async function mountMode(root, mode) {
       pick.remove();
       if (!f) return;
       const isVideo = f.type.startsWith('video/');
-      // خيار إضافي: الملف كاملاً بلا ضغط، يُقسَّم إلى أجزاء (أبطأ، لكنه يحفظ الجودة)
-      const full = confirm('إرسال الملف كاملاً بدون ضغط؟\n\nموافق: كامل، ويُقسَّم إلى أجزاء (أبطأ، حتى نحو 25 ميجابايت)\nإلغاء: مضغوط كالمعتاد (أسرع، وجودة أقل)');
+      // الصورة: نختار دقتها (720 افتراضياً، أو 1080). الفيديو: خيار الإرسال الكامل كما كان
+      const side = isVideo ? null : await pickSize();
+      if (!isVideo && side === null) return;
+      const full = isVideo && confirm('إرسال الملف كاملاً بدون ضغط؟\n\nموافق: كامل، ويُقسَّم إلى أجزاء (أبطأ، حتى نحو 25 ميجابايت)\nإلغاء: مضغوط كالمعتاد (أسرع، وجودة أقل)');
       say(full ? 'أجهّز الملف كاملاً…' : isVideo ? 'أجهّز الفيديو…' : 'أجهّز الصورة…');
       try {
         let image, chunked = false;
@@ -238,7 +258,7 @@ export async function mountMode(root, mode) {
           image = await blobToDataUrl(await compressVideo(f));
           if (image.length > 890000) throw new Error('الفيديو طويل، جرّب مقطعاً أقصر.');
         } else {
-          image = await compressImage(f);
+          image = await compressImage(f, side);
         }
         if (log.querySelector('.wa-day') && !log.querySelector('.msg')) log.innerHTML = '';
         await sendGroup({ image, text: input.value.trim(), room, chunked });

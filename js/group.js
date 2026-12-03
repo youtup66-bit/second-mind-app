@@ -635,7 +635,7 @@ export function blobToDataUrl(blob) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
 }
 
-export async function compressImage(file, maxSide = 1280, limit = 600_000) {
+export async function compressImage(file, maxSide = 720, limit = 600_000) { // الافتراضي 720 بكسل للضلع الأكبر
   const bmp = await createImageBitmap(file);
   let side = maxSide;
   for (let i = 0; i < 6; i++) {

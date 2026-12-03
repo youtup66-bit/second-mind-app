@@ -1479,3 +1479,7 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 .g-net { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #38bdf822; color: #7dd3fc; white-space: nowrap; align-self: center; }
 .g-type { display: block; margin: 10px 0; font-size: 14px; }
 .g-type select { width: 100%; margin-top: 4px; padding: 8px; border-radius: 10px; }
+.size-pick { position: fixed; inset: 0; z-index: 9000; background: #00000088; display: grid; place-items: center; }
+.size-pick__card { background: var(--card, #151b2e); color: var(--text, #e8ecf7); border-radius: 14px; padding: 16px; display: grid; gap: 8px; min-width: 220px; }
+.size-pick__card button { padding: 10px; border-radius: 10px; border: 0; background: var(--accent, #7c5cff); color: #fff; font-size: 15px; }
+.size-pick__card button[data-s="cancel"] { background: #555; }
