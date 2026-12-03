@@ -1043,6 +1043,12 @@ async function bindNetwork(root) {
   s2.value = await getSetting('netServer2', '');
   ident.value = await getSetting('netIdentity', '');
   const show = (t, ok = true) => { out.textContent = t; out.className = `status ${ok ? 'status--ok' : 'status--err'}`; };
+  // طريقة الاتصال تُحفظ فور اختيارها (لا تنتظر زر حفظ، فيعود التطبيق إليها بعد الخروج)
+  mode.addEventListener('change', async () => {
+    await setSetting('netMode', mode.value);
+    show(mode.value === 'lan' ? 'تم اختيار الشبكة الداخلية، وحُفظ الاختيار ✓' : 'تم اختيار الإنترنت، وحُفظ الاختيار ✓');
+  });
+  addrType.addEventListener('change', async () => { await setSetting('netAddrType', addrType.value); });
   const clean = (v) => String(v || '').trim().replace(/\/+$/, '');
   // إن فُتح التطبيق من خادم المؤسسة نفسه، فعنوان الصفحة هو عنوان الخادم: نملأه تلقائياً
   if (!clean(s1.value)) {
