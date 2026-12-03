@@ -50,8 +50,31 @@ export async function flush() {
   }
 }
 
+// الاتجاه المعاكس: نسحب الهيكل من الخادم إن كان أحدث من نسختنا، ولا نسحب إن بقي تغيير محلي لم يُرسل
+export async function pullStructure() {
+  if (!(await lanOn().catch(() => false))) return;
+  const token = await lanToken().catch(() => '');
+  if (!token || !navigator.onLine) return;
+  if ((await pending()).some((op) => op.kind === 'structure')) return; // التغيير المحلي أولاً
+  try {
+    const base = await lanBase();
+    const res = await fetch(`${base}/api/structure`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    if (!res.ok) return;
+    const { structure } = await res.json();
+    if (!structure || !structure.savedAt) return;
+    const mine = Number(await getSetting('orgStructureAt', 0)) || 0;
+    if (structure.savedAt <= mine) return; // نسختنا أحدث أو مساوية
+    const { savedAt, savedBy, ...clean } = structure;
+    await setSetting('orgStructure', clean);
+    await setSetting('orgStructureAt', savedAt);
+    window.dispatchEvent(new Event('sm:structure'));
+  } catch {
+    // لا شبكة: نبقى على نسختنا
+  }
+}
+
 // إعادة المحاولة عند عودة الاتصال، وكل 30 ثانية احتياطاً
 if (typeof window !== 'undefined') {
-  window.addEventListener('online', flush);
-  setInterval(flush, 30000);
+  window.addEventListener('online', () => { flush().then(pullStructure); });
+  setInterval(() => { flush().then(pullStructure); }, 30000);
 }
