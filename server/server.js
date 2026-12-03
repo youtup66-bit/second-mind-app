@@ -21,6 +21,8 @@ const TASKS_FILE = path.join(DATA, 'tasks.json');
 const STRUCTURE_FILE = path.join(DATA, 'structure.json');
 const APPLIED_FILE = path.join(DATA, 'applied.json'); // معرّفات العمليات المطبّقة (لمنع التكرار)
 const MAX_APPLIED = 5000;
+const UPDATE_FILE = path.join(DATA, 'update.json'); // نقطة الرجوع: الالتزام السابق والفرع
+const UPDATE_BRANCHES = ['main', 'dev']; // الفروع المسموح بالتحديث منها فقط
 const MAX_STRUCTURE = 2 * 1024 * 1024; // 2MB
 const ADMIN_FILE = path.join(DATA, 'admin.json');
 const ADMIN_HTML = path.join(__dirname, 'admin.html');
@@ -289,6 +291,15 @@ async function handleApi(req, res, pathname) {
 }
 
 // ---------- لوحة الإدارة ----------
+// git بوسائط ثابتة فقط (لا نص من المتصفح يُنفَّذ)
+function gitRun(args) {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd: ROOT, timeout: 120000 }, (err, out, errOut) => {
+      if (err) reject(new Error(String(errOut || err.message).slice(0, 300)));
+      else resolve(String(out).trim());
+    });
+  });
+}
 function adminRec() { return readJson(ADMIN_FILE, null); }
 function adminUser(req) {
   const m = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '');
@@ -424,6 +435,48 @@ async function handleAdmin(req, res, pathname) {
         (err, stdout, stderr) => resolve(err ? { ok: false, text: String(stderr || err.message) } : { ok: true, text: String(stdout).trim() }));
     });
     return sendJson(res, out.ok ? 200 : 500, { ok: out.ok, message: out.text });
+  }
+
+  // ---- التحديث من GitHub (يسحب الكمبيوتر فقط، والهواتف لا تحتاج إنترنتاً) ----
+  if (pathname === '/admin/api/updates' && req.method === 'GET') {
+    const branch = await gitRun(['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '');
+    const commit = await gitRun(['rev-parse', '--short', 'HEAD']).catch(() => '');
+    const dirty = (await gitRun(['status', '--porcelain']).catch(() => '')) !== '';
+    await gitRun(['fetch', '--quiet', 'origin']).catch(() => {}); // قد لا يوجد إنترنت، فنعرض ما نعرفه
+    const behind = UPDATE_BRANCHES.includes(branch)
+      ? await gitRun(['rev-list', '--count', `HEAD..origin/${branch}`]).catch(() => '') : '';
+    const last = readJson(UPDATE_FILE, null);
+    return sendJson(res, 200, { ok: true, branch, commit, dirty, behind: Number(behind) || 0, branches: UPDATE_BRANCHES, lastUpdate: last });
+  }
+  if (pathname === '/admin/api/update' && req.method === 'POST') {
+    const body = await readBody(req);
+    const branch = String(body.branch || '');
+    if (!UPDATE_BRANCHES.includes(branch)) return sendJson(res, 400, { ok: false, error: 'الفرع يجب أن يكون main أو dev' });
+    if (String(body.confirm || '') !== branch) return sendJson(res, 400, { ok: false, error: `اكتب اسم الفرع «${branch}» للتأكيد` });
+    if ((await gitRun(['status', '--porcelain']).catch(() => 'x')) !== '') return sendJson(res, 409, { ok: false, error: 'توجد تعديلات محلية على الكمبيوتر، لن يُحدَّث الخادم حتى تُراجع' });
+    const prev = await gitRun(['rev-parse', 'HEAD']);
+    // نسخة احتياطية قبل أي تغيير (على ويندوز)
+    let backup = 'لا نسخ على هذا النظام';
+    if (process.platform === 'win32') {
+      backup = await new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'backup.ps1')],
+        { env: { ...process.env, AQLI_DATA: DATA }, timeout: 120000 }, (err, out) => resolve(err ? 'فشل النسخ: ' + String(err.message).slice(0, 120) : String(out).trim())));
+    }
+    await gitRun(['fetch', '--quiet', 'origin']);
+    await gitRun(['checkout', '-B', branch, `origin/${branch}`]);
+    const now = await gitRun(['rev-parse', 'HEAD']);
+    fs.mkdirSync(DATA, { recursive: true });
+    writeJson(UPDATE_FILE, { prev, branch, at: Date.now(), backup });
+    sendJson(res, 200, { ok: true, from: prev.slice(0, 7), to: now.slice(0, 7), branch, backup, restarting: true });
+    setTimeout(() => process.exit(3), 800); // الخروج بكود غير صفري: مهمة الجدولة تعيد التشغيل تلقائياً
+    return;
+  }
+  if (pathname === '/admin/api/rollback' && req.method === 'POST') {
+    const last = readJson(UPDATE_FILE, null);
+    if (!last || !last.prev) return sendJson(res, 404, { ok: false, error: 'لا توجد نقطة رجوع' });
+    await gitRun(['checkout', '-B', last.branch, last.prev]);
+    sendJson(res, 200, { ok: true, restoredTo: last.prev.slice(0, 7), restarting: true });
+    setTimeout(() => process.exit(3), 800);
+    return;
   }
 
   return sendJson(res, 404, { ok: false, error: 'not found' });

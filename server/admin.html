@@ -58,6 +58,18 @@
       <div id="users" class="muted">...</div>
     </div>
     <div class="card">
+      <h2 class="sec">التحديث من GitHub</h2>
+      <p class="muted">يسحب الكمبيوتر الفرع المختار، بعد نسخة احتياطية، ثم يعيد تشغيل الخادم تلقائياً. الهواتف لا تحتاج إنترنتاً للتحديث.</p>
+      <div id="upd" class="muted">...</div>
+      <select id="ubr" style="margin-top:8px"><option value="main">main (الإنتاج)</option><option value="dev">dev (تجربة)</option></select>
+      <input id="ucf" dir="ltr" autocapitalize="none" placeholder="اكتب اسم الفرع للتأكيد" style="margin-top:8px">
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button id="ugo" type="button">تحديث الآن</button>
+        <button id="urb" type="button" style="background:#555">الرجوع إلى السابق</button>
+      </div>
+      <p id="umsg" class="status"></p>
+    </div>
+    <div class="card">
       <h2 class="sec">النسخ الاحتياطي</h2>
       <button id="bk" type="button">نسخ الآن</button>
       <p id="bmsg" class="status"></p>
@@ -130,6 +142,7 @@ function showPanel() {
   loadStatus().catch((e) => { $('#status').innerHTML = `<p class="err">${esc(e.message)}</p>`; });
   loadUsers().catch((e) => { $('#users').textContent = e.message; });
   loadBackups().catch(() => {});
+  loadUpdates().catch((e) => { $('#upd').textContent = e.message; });
 }
 
 function logout() {
@@ -166,6 +179,34 @@ $('#cp').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('#ccode').textContent); $('#cmsg').textContent = 'نُسخ الرمز ✓'; $('#cmsg').className = 'status ok'; }
   catch { $('#cmsg').textContent = 'حدّد الرمز وانسخه يدوياً.'; $('#cmsg').className = 'status err'; }
 });
+async function loadUpdates() {
+  const u = await api('/admin/api/updates');
+  const last = u.lastUpdate ? `آخر تحديث: من ${esc(u.lastUpdate.prev.slice(0, 7))} إلى فرع ${esc(u.lastUpdate.branch)}` : 'لا تحديثات سابقة';
+  $('#upd').innerHTML = `<div class="row"><span class="muted">الفرع الحالي</span><b class="ltr">${esc(u.branch)}</b></div>` +
+    `<div class="row"><span class="muted">الالتزام</span><b class="ltr">${esc(u.commit)}</b></div>` +
+    `<div class="row"><span class="muted">تحديثات متاحة</span><b>${u.behind}</b></div>` +
+    (u.dirty ? '<p class="err">توجد تعديلات محلية، التحديث متوقف حتى تُراجع.</p>' : '') +
+    `<p class="muted">${last}</p>`;
+}
+$('#ugo').addEventListener('click', async () => {
+  const branch = $('#ubr').value;
+  if ($('#ucf').value.trim() !== branch) { $('#umsg').textContent = `اكتب «${branch}» في خانة التأكيد أولاً.`; $('#umsg').className = 'status err'; return; }
+  if (!confirm(`سيتم تحديث الخادم إلى فرع ${branch} ثم إعادة تشغيله. متابعة؟`)) return;
+  $('#umsg').textContent = 'أحدّث…'; $('#umsg').className = 'status';
+  try {
+    const r = await api('/admin/api/update', { method: 'POST', body: JSON.stringify({ branch, confirm: $('#ucf').value.trim() }) });
+    $('#umsg').textContent = `تم التحديث من ${r.from} إلى ${r.to}. الخادم يعيد التشغيل (قد يتوقف دقيقة). ${r.backup}`;
+    $('#umsg').className = 'status ok';
+  } catch (e) { $('#umsg').textContent = e.message; $('#umsg').className = 'status err'; }
+});
+$('#urb').addEventListener('click', async () => {
+  if (!confirm('الرجوع إلى النسخة السابقة قبل آخر تحديث؟')) return;
+  try {
+    const r = await api('/admin/api/rollback', { method: 'POST' });
+    $('#umsg').textContent = `تم الرجوع إلى ${r.restoredTo}. الخادم يعيد التشغيل.`; $('#umsg').className = 'status ok';
+  } catch (e) { $('#umsg').textContent = e.message; $('#umsg').className = 'status err'; }
+});
+
 $('#bk').addEventListener('click', async () => {
   $('#bmsg').textContent = 'أنسخ…'; $('#bmsg').className = 'status';
   try {
