@@ -17,7 +17,9 @@ if (-not (Test-Path $src)) {
 $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
 $target = Join-Path $Dest $stamp
 New-Item -ItemType Directory -Force -Path $target | Out-Null
-Copy-Item -Path (Join-Path $src '*') -Destination $target -Recurse -Force
+Get-ChildItem -LiteralPath $src -Force |
+  Where-Object { $_.Name -ne 'app-releases' } |
+  Copy-Item -Destination $target -Recurse -Force
 
 # نحذف النسخ الأقدم من الحد المسموح (المجلدات بالتاريخ تُرتب أبجدياً = زمنياً)
 Get-ChildItem -Path $Dest -Directory | Sort-Object Name -Descending | Select-Object -Skip $Keep | Remove-Item -Recurse -Force

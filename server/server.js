@@ -10,9 +10,17 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { execFile } = require('child_process');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 
 const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.HOST || '0.0.0.0'; // يستقبل من الشبكة المحلية
+const HTTPS_ONLY = process.env.AQLI_HTTPS_ONLY === '1';
+const HTTP_HOST = HTTPS_ONLY ? '127.0.0.1' : HOST;
+const TLS_PFX = process.env.AQLI_PFX;
+const HTTPS_PORT = Number(process.env.AQLI_HTTPS_PORT) || 8443;
+const SERVER_DNS_NAME = String(process.env.AQLI_DNS_NAME || '').trim();
+const SERVER_ADAPTER_MAC = String(process.env.AQLI_ADAPTER_MAC || '').trim();
 const ROOT = path.resolve(__dirname, '..'); // جذر المشروع (فيه index.html)
 // مجلد البيانات: خارج مجلد الكود حتى لا يمسّه التحديث، ويُحدَّد بمتغير AQLI_DATA (الافتراضي server/data)
 const DATA = process.env.AQLI_DATA ? path.resolve(process.env.AQLI_DATA) : path.join(__dirname, 'data');
@@ -23,6 +31,12 @@ const APPLIED_FILE = path.join(DATA, 'applied.json'); // معرّفات العم
 const MAX_APPLIED = 5000;
 const UPDATE_FILE = path.join(DATA, 'update.json'); // نقطة الرجوع: الالتزام السابق والفرع
 const UPDATE_BRANCHES = ['main', 'dev']; // الفروع المسموح بالتحديث منها فقط
+const APP_RELEASES_FILE = path.join(DATA, 'app-releases.json');
+const APP_RELEASES_DIR = path.join(DATA, 'app-releases');
+const APP_RELEASE_CHANNELS = new Set(['main', 'dev']);
+const MAX_APP_APK = 200 * 1024 * 1024;
+const MAX_APP_RELEASES = 50;
+const KEEP_APP_APKS = 5;
 const MAX_STRUCTURE = 2 * 1024 * 1024; // 2MB
 const ADMIN_FILE = path.join(DATA, 'admin.json');
 const ADMIN_HTML = path.join(__dirname, 'admin.html');
@@ -33,6 +47,7 @@ const VERSION = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/const V
 const MAX_BODY = 1024 * 1024; // 1MB
 const MAX_TASKS = 500;
 const ROLES = ['manager', 'head', 'assistant', 'member']; // مدير، مسؤول، معاون، موظف
+const STRUCTURE_TYPES = new Set(['dept', 'division', 'unit', 'section', 'custom', 'personnel', 'employee']);
 const roleOf = (name) => (users()[name] || {}).role || 'member';
 const SESSION_MS = 30 * 24 * 3600 * 1000; // 30 يوماً
 const LOCK_MS = 5 * 60 * 1000; // بعد 8 محاولات فاشلة لحساب، يُقفل خمس دقائق
@@ -104,6 +119,39 @@ function readBody(req, max = MAX_BODY) {
     });
     req.on('error', reject);
   });
+}
+async function saveApkUpload(req, destination) {
+  const declaredSize = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_APP_APK) {
+    req.resume();
+    throw Object.assign(new Error('حجم APK يتجاوز 200 ميجابايت'), { status: 413 });
+  }
+
+  const temporary = `${destination}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  const digest = crypto.createHash('sha256');
+  let size = 0;
+  let prefix = Buffer.alloc(0);
+  const validate = new Transform({
+    transform(chunk, encoding, callback) {
+      size += chunk.length;
+      if (size > MAX_APP_APK) return callback(Object.assign(new Error('حجم APK يتجاوز 200 ميجابايت'), { status: 413 }));
+      if (prefix.length < 4) prefix = Buffer.concat([prefix, chunk.subarray(0, 4 - prefix.length)]);
+      digest.update(chunk);
+      callback(null, chunk);
+    },
+  });
+
+  try {
+    await pipeline(req, validate, fs.createWriteStream(temporary, { flags: 'wx' }));
+    if (size < 4 || prefix[0] !== 0x50 || prefix[1] !== 0x4b) {
+      throw Object.assign(new Error('الملف المرفوع لا يبدو كملف APK صالح'), { status: 400 });
+    }
+    fs.renameSync(temporary, destination);
+    return { size, sha256: digest.digest('hex') };
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch { /* لا يوجد ملف مؤقت بعد فشل الكتابة */ }
+    throw error;
+  }
 }
 
 // ---------- نسخ بيانات الجهاز (رمز Firebase) ----------
@@ -313,6 +361,48 @@ function git(args) {
     execFile('git', args, { cwd: ROOT, timeout: 8000 }, (err, out) => resolve(err ? '' : String(out).trim()));
   });
 }
+function validateStructure(structure) {
+  if (!structure || typeof structure !== 'object' || Array.isArray(structure) ||
+      !Array.isArray(structure.nodes) || !structure.people || typeof structure.people !== 'object' ||
+      Array.isArray(structure.people)) return 'شكل الهيكل غير صحيح';
+  if (!structure.nodes.length || structure.nodes.length > 10000) return 'عدد كرات الهيكل غير صحيح';
+
+  const nodes = new Map();
+  for (const node of structure.nodes) {
+    if (!node || typeof node !== 'object' || Array.isArray(node) ||
+        typeof node.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(node.id) ||
+        typeof node.name !== 'string' || !node.name.trim() || node.name.length > 120 ||
+        !STRUCTURE_TYPES.has(node.type)) return 'بيانات إحدى كرات الهيكل غير صحيحة';
+    if (nodes.has(node.id)) return 'معرّف كرة مكرر في الهيكل';
+    nodes.set(node.id, node);
+  }
+
+  const root = nodes.get('root');
+  if (!root || root.type !== 'dept' || root.parent !== null) return 'الهيكل يحتاج كرة جذر من نوع القسم';
+  for (const node of nodes.values()) {
+    if (node.id !== 'root' && node.parent != null && (typeof node.parent !== 'string' || !nodes.has(node.parent))) {
+      return 'إحدى الكرات تشير إلى أب غير موجود';
+    }
+    if (node.id !== 'root' && node.type !== 'custom' && typeof node.parent !== 'string') {
+      return 'كل كرة تنظيمية تحتاج أباً في الهيكل';
+    }
+    if (node.links !== undefined &&
+        (!Array.isArray(node.links) || node.links.some((id) => typeof id !== 'string' || !nodes.has(id)))) {
+      return 'إحدى روابط الكرات غير صحيحة';
+    }
+  }
+  for (const node of nodes.values()) {
+    const seen = new Set([node.id]);
+    let parent = node.parent;
+    while (parent != null) {
+      if (seen.has(parent)) return 'يوجد تكرار دائري في فروع الهيكل';
+      seen.add(parent);
+      parent = nodes.get(parent)?.parent;
+    }
+  }
+  if (Object.keys(structure.people).length > 10000) return 'عدد سجلات الموظفين في الهيكل كبير جداً';
+  return '';
+}
 async function handleAdmin(req, res, pathname) {
   // تثبيت اللوحة كتطبيق على الكمبيوتر: بيان التطبيق وعامل خدمة بسيط (مطلوبان للتثبيت)
   if (pathname === '/admin/manifest.webmanifest' && req.method === 'GET') {
@@ -346,6 +436,65 @@ async function handleAdmin(req, res, pathname) {
     return sendJson(res, 200, { ok: true, token });
   }
   if (!adminUser(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  if (pathname === '/admin/api/app-updates' && req.method === 'GET') {
+    const releases = readJson(APP_RELEASES_FILE, { main: [], dev: [] });
+    return sendJson(res, 200, {
+      ok: true,
+      releases: {
+        main: Array.isArray(releases.main) ? releases.main : [],
+        dev: Array.isArray(releases.dev) ? releases.dev : [],
+      },
+    });
+  }
+  if (pathname === '/admin/api/app-updates' && req.method === 'POST') {
+    const channel = String(req.headers['x-aqli-channel'] || '');
+    const releaseEncoded = String(req.headers['x-aqli-release'] || '');
+    const notesEncoded = String(req.headers['x-aqli-notes'] || '');
+    if (!APP_RELEASE_CHANNELS.has(channel)) return sendJson(res, 400, { ok: false, error: 'حدد قناة APK: main أو dev' });
+    let releaseName, notes;
+    try {
+      releaseName = Buffer.from(releaseEncoded, 'base64').toString('utf8');
+      notes = Buffer.from(notesEncoded, 'base64').toString('utf8');
+      if (Buffer.from(releaseName, 'utf8').toString('base64') !== releaseEncoded) throw new Error('invalid release name');
+      if (Buffer.from(notes, 'utf8').toString('base64') !== notesEncoded) throw new Error('invalid base64');
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'بيانات الإصدار غير صالحة' });
+    }
+    releaseName = releaseName.trim();
+    if (!releaseName || releaseName.length > 80) return sendJson(res, 400, { ok: false, error: 'اسم الإصدار مطلوب وبحد أقصى 80 حرفاً' });
+    if (notes.length > 2000) return sendJson(res, 400, { ok: false, error: 'ملاحظات الإصدار تتجاوز 2000 حرف' });
+    if (req.headers['content-type'] !== 'application/vnd.android.package-archive') {
+      return sendJson(res, 415, { ok: false, error: 'نوع الملف يجب أن يكون APK' });
+    }
+
+    fs.mkdirSync(path.join(APP_RELEASES_DIR, channel), { recursive: true });
+    const id = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
+    const filename = `${id}.apk`;
+    const apkPath = path.join(APP_RELEASES_DIR, channel, filename);
+    const uploaded = await saveApkUpload(req, apkPath);
+    const releases = readJson(APP_RELEASES_FILE, { main: [], dev: [] });
+    const channelReleases = Array.isArray(releases[channel]) ? releases[channel] : [];
+    const entry = {
+      id,
+      channel,
+      releaseName,
+      notes,
+      uploadedAt: Date.now(),
+      size: uploaded.size,
+      sha256: uploaded.sha256,
+      filename,
+    };
+    const next = [entry, ...channelReleases].slice(0, MAX_APP_RELEASES);
+    writeJson(APP_RELEASES_FILE, { ...releases, [channel]: next });
+    for (const old of next.slice(KEEP_APP_APKS)) {
+      if (old && /^[0-9]+-[a-f0-9]{16}\.apk$/.test(String(old.filename || ''))) {
+        try { fs.unlinkSync(path.join(APP_RELEASES_DIR, channel, old.filename)); } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+    }
+    return sendJson(res, 201, { ok: true, release: entry, retainedApkCount: Math.min(next.length, KEEP_APP_APKS) });
+  }
   if (pathname === '/admin/api/status' && req.method === 'GET') {
     const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
     const commit = await git(['rev-parse', '--short', 'HEAD']);
@@ -358,15 +507,37 @@ async function handleAdmin(req, res, pathname) {
       ok: true,
       name: 'aqli-server',
       version: VERSION,
+      protocol: TLS_PFX ? 'https' : 'http',
+      httpsOnly: HTTPS_ONLY,
+      dnsName: SERVER_DNS_NAME,
+      adapterMac: SERVER_ADAPTER_MAC,
       branch: branch || 'غير معروف',
       commit: commit || '',
       port: PORT,
+      httpsPort: TLS_PFX ? HTTPS_PORT : null,
       ips,
       uptimeMin: Math.floor((Date.now() - STARTED) / 60000),
       users: Object.keys(users()).length,
       tasks: Object.values(all).reduce((n, list) => n + (Array.isArray(list) ? list.length : 0), 0),
       dataDir: DATA,
     });
+  }
+  if (pathname === '/admin/api/structure' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, structure: readJson(STRUCTURE_FILE, null) });
+  }
+  if (pathname === '/admin/api/structure' && req.method === 'PUT') {
+    const body = await readBody(req, MAX_STRUCTURE);
+    const current = readJson(STRUCTURE_FILE, null);
+    const currentVersion = Number(current?.savedAt) || 0;
+    if (Number(body.expectedSavedAt) !== currentVersion) {
+      return sendJson(res, 409, { ok: false, error: 'تغيّر الهيكل منذ فتحه. أعد تحميله ثم طبّق تعديلاتك.' });
+    }
+    const error = validateStructure(body.structure);
+    if (error) return sendJson(res, 400, { ok: false, error });
+    const savedAt = Math.max(Date.now(), currentVersion + 1);
+    const structure = { ...body.structure, savedAt, savedBy: 'windows-admin' };
+    writeJson(STRUCTURE_FILE, structure);
+    return sendJson(res, 200, { ok: true, savedAt });
   }
   // ---- الحسابات ----
   if (pathname === '/admin/api/users' && req.method === 'GET') {
@@ -486,6 +657,49 @@ async function handleAdmin(req, res, pathname) {
 const handler = async (req, res) => {
   const url = new URL(req.url, 'http://x');
 
+  const latestAppRelease = /^\/api\/app-updates\/(main|dev)\/latest$/.exec(url.pathname);
+  if (latestAppRelease && req.method === 'GET') {
+    const channel = latestAppRelease[1];
+    const releases = readJson(APP_RELEASES_FILE, {});
+    const latest = Array.isArray(releases[channel]) ? releases[channel][0] : null;
+    if (!latest || !/^[0-9]+-[a-f0-9]{16}\.apk$/.test(String(latest.filename || ''))) {
+      return sendJson(res, 404, { ok: false, error: 'لا يوجد تحديث APK لهذه القناة' });
+    }
+    const apkPath = path.join(APP_RELEASES_DIR, channel, latest.filename);
+    if (!fs.existsSync(apkPath)) return sendJson(res, 404, { ok: false, error: 'ملف APK غير متاح على الخادم' });
+    return sendJson(res, 200, {
+      ok: true,
+      channel,
+      releaseName: latest.releaseName,
+      notes: latest.notes,
+      uploadedAt: latest.uploadedAt,
+      size: latest.size,
+      sha256: latest.sha256,
+      downloadUrl: `/api/app-updates/${channel}/${latest.id}.apk`,
+    });
+  }
+  const appReleaseApk = /^\/api\/app-updates\/(main|dev)\/([0-9]+-[a-f0-9]{16})\.apk$/.exec(url.pathname);
+  if (appReleaseApk && req.method === 'GET') {
+    const [, channel, id] = appReleaseApk;
+    const releases = readJson(APP_RELEASES_FILE, {});
+    const release = Array.isArray(releases[channel])
+      ? releases[channel].find((item) => item.id === id && item.filename === `${id}.apk`)
+      : null;
+    if (!release) return sendJson(res, 404, { ok: false, error: 'نسخة APK غير موجودة أو انتهت مدة الاحتفاظ بها' });
+    const apkPath = path.join(APP_RELEASES_DIR, channel, release.filename);
+    if (!fs.existsSync(apkPath)) return sendJson(res, 404, { ok: false, error: 'ملف APK غير متاح على الخادم' });
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Length': release.size,
+      'Content-Disposition': `attachment; filename="aqli-${channel}-${id}.apk"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    const stream = fs.createReadStream(apkPath);
+    stream.on('error', () => { if (!res.headersSent) sendJson(res, 500, { ok: false, error: 'تعذر قراءة ملف APK' }); else res.destroy(); });
+    return stream.pipe(res);
+  }
+
   // ---- لوحة الإدارة: من الكمبيوتر نفسه فقط ----
   if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
     if (!LOCAL.has(req.socket.remoteAddress)) { res.writeHead(403); res.end('forbidden'); return; }
@@ -522,19 +736,44 @@ const handler = async (req, res) => {
 };
 const server = http.createServer(handler);
 // HTTPS اختياري: يُفعَّل بمتغير AQLI_PFX (ملف الشهادة) وAQLI_PFX_PASS (كلمة سره)
-const TLS_PFX = process.env.AQLI_PFX;
 const tlsServer = TLS_PFX ? https.createServer({ pfx: fs.readFileSync(TLS_PFX), passphrase: process.env.AQLI_PFX_PASS || '' }, handler) : null;
+if (HTTPS_ONLY && !tlsServer) {
+  console.error('AQLI_HTTPS_ONLY يتطلب شهادة صالحة في AQLI_PFX.');
+  process.exit(1);
+}
 
 // أمر إنشاء الحساب من الطرفية (لا يمر عبر الشبكة)
-if (process.argv[2] === 'setadmin') {
+if (process.argv[2] === 'setadmin-stdin') {
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    input += chunk;
+    if (input.length > 1024) {
+      console.error('كلمة المرور أطول من الحد المسموح.');
+      process.stdin.destroy();
+      process.exitCode = 1;
+    }
+  });
+  process.stdin.on('end', () => {
+    const pass = input.replace(/\r?\n$/, '');
+    if (adminRec()) {
+      console.error('كلمة مرور لوحة الإدارة مضبوطة مسبقاً.');
+      process.exitCode = 1;
+    } else if (pass.length < 8) {
+      console.error('يجب أن تتكون كلمة مرور لوحة الإدارة من 8 أحرف على الأقل.');
+      process.exitCode = 1;
+    } else {
+      writeJson(ADMIN_FILE, hashPassword(pass));
+      console.log('تم ضبط كلمة مرور لوحة الإدارة.');
+    }
+  });
+} else if (process.argv[2] === 'setadmin') {
   const pass = String(process.argv[3] || '');
   if (pass.length < 8) { console.log('الاستعمال: node server/server.js setadmin <كلمة_سر_٨_أحرف_على_الأقل>'); process.exit(1); }
   writeJson(ADMIN_FILE, { ...hashPassword(pass), created: Date.now() });
   console.log('تم ضبط كلمة سر لوحة الإدارة.');
   process.exit(0);
-}
-
-if (process.argv[2] === 'invite') {
+} else if (process.argv[2] === 'invite') {
   const name = String(process.argv[3] || '').trim().toLowerCase();
   if (!/^[a-z0-9._-]{2,32}$/.test(name)) {
     console.log('الاستعمال: node server/server.js invite <اسم_المستخدم>');
@@ -548,9 +787,7 @@ if (process.argv[2] === 'invite') {
   writeJson(USERS_FILE, all);
   console.log(`رمز التفعيل لـ ${name}: ${code}  (صالح ٤٨ ساعة، لمرة واحدة)`);
   process.exit(0);
-}
-
-if (process.argv[2] === 'adduser') {
+} else if (process.argv[2] === 'adduser') {
   const name = String(process.argv[3] || '').trim().toLowerCase();
   const pass = String(process.argv[4] || '');
   if (!/^[a-z0-9._-]{2,32}$/.test(name) || pass.length < 6) {
@@ -563,12 +800,11 @@ if (process.argv[2] === 'adduser') {
   console.log(`تم إنشاء الحساب: ${name}`);
   process.exit(0);
 } else {
-  server.listen(PORT, HOST, () => {
-    console.log(`عقلي الثاني: الخادم يعمل على http://${HOST === '0.0.0.0' ? '<عنوان-الجهاز>' : HOST}:${PORT}`);
-    console.log(`فحص الاتصال: http://<عنوان-الجهاز>:${PORT}/health`);
+  server.listen(PORT, HTTP_HOST, () => {
+    console.log(`عقلي الثاني: واجهة HTTP تعمل على ${HTTP_HOST}:${PORT}`);
+    if (!HTTPS_ONLY) console.log(`فحص الاتصال: http://<عنوان-الجهاز>:${PORT}/health`);
   });
   if (tlsServer) {
-    const HTTPS_PORT = Number(process.env.AQLI_HTTPS_PORT) || 8443;
     tlsServer.listen(HTTPS_PORT, HOST, () => console.log(`HTTPS يعمل على https://<عنوان-الجهاز>:${HTTPS_PORT}`));
   }
 }

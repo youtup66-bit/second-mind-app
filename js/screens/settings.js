@@ -3,7 +3,7 @@ import { IS_DEV, IS_BUNDLED } from '../env.js';
 import { canUpdateApp, appVersion, startAppUpdate } from '../app-update.js';
 import { getSetting, setSetting, deleteSetting, clearAll, clearMessages } from '../storage.js';
 import { lanLogin, lanLogout, lanUser, lanActivate } from '../lan.js';
-import { DEFAULT_SERVER } from '../net-defaults.js';
+import { DEFAULT_SERVER, secureHttpsOrigin } from '../net-defaults.js';
 import { backupToServer } from '../backup-sync.js';
 import { ROLES, roleOf, applyRole, clearRole, isHex } from '../appearance.js';
 import { DEFAULT_MODEL, DEFAULT_LITE_MODEL, testKey, getUsage, ttsCooldownUntil, clearTtsCooldown, economyMode } from '../gemini.js';
@@ -132,19 +132,23 @@ export async function mount(root) {
       <label class="look-row"><span>طريقة الاتصال</span>
         <select id="net-mode"><option value="internet">الإنترنت</option><option value="lan">شبكة داخلية (خادم المؤسسة)</option></select></label>
       <label class="look-row"><span>نوع عنوان الخادم</span>
-        <select id="net-addr-type"><option value="static">ثابت (Static): رقم IP لا يتغير</option><option value="dhcp">ديناميكي (DHCP): اسم الخادم</option></select></label>
+        <select id="net-addr-type"><option value="static">عنوان IP أو DNS أدخله يدوياً</option><option value="dhcp">DHCP + اسم DNS داخلي</option></select></label>
       <label class="org-field"><span id="net-server-label">عنوان الخادم الأساسي</span>
-        <input id="net-server" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://192.168.1.10"></label>
-      <p class="muted" id="net-dhcp-note" hidden>اكتب اسم الخادم الداخلي مع المنفذ مرة واحدة، مثل <span dir="ltr">http://aqli:8080</span>. يبقى الاسم صالحاً حتى لو تغيّر رقم الخادم.</p>
+        <input id="net-server" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://aqli-server.internal:8443"></label>
+      <p class="muted" id="net-dhcp-note" hidden>إذا تغيّر IP، اجعل اسم DNS الداخلي يشير إلى العنوان الحالي؛ ثم أدخل الاسم والمنفذ مرة واحدة، مثل <span dir="ltr">https://aqli-server.internal:8443</span>.</p>
       <label class="org-field"><span>عنوان بديل (اختياري، مثل اسم النطاق الداخلي)</span>
-        <input id="net-server2" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://aqli.local"></label>
-      <label class="org-field"><span>بصمة الشهادة SHA-256 (اختياري، للتأكد من هوية الخادم)</span>
-        <input id="net-ident" dir="ltr" autocomplete="off" spellcheck="false" placeholder="AB:CD:…"></label>
+        <input id="net-server2" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://aqli-server.internal:8443"></label>
+      <p class="muted">يمكن تغيير عنوان الخادم هنا. يجب أن تتضمن شهادة HTTPS الـIP أو اسم DNS الذي تتصل به، وأن تكون موقعة من CA المؤسسة نفسها. يثق APK بـCA المضمّنة فيه؛ أما نسخة PWA فيلزم تثبيت CA العامة على Android. عند تغيّر IP، أعد إصدار شهادة الخادم بالـCA نفسها. لا تنقل ملف <span dir="ltr">server.pfx</span> أو مفتاحه الخاص.</p>
       <div class="text-btns">
         <button class="text-btn" type="button" id="net-save">حفظ</button>
         <button class="text-btn" type="button" id="net-test">اختبار الاتصال</button>
       </div>
       <p class="status" id="net-msg" role="status"></p>
+      <div class="org-field" id="net-apk-update-box" hidden>
+        <span>تحديث APK عبر خادم المؤسسة</span>
+        <button class="text-btn" type="button" id="net-apk-update">فحص وتثبيت تحديث APK</button>
+        <p class="status" id="net-apk-update-msg" role="status"></p>
+      </div>
       <div class="org-field" id="net-login-box">
         <span>دخول حساب الخادم (للمهام في وضع الشبكة الداخلية)</span>
         <input id="net-user" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="اسم المستخدم">
@@ -1026,23 +1030,68 @@ async function bindLook(root) {
 // الشبكة: عناوين الخادم وطريقة الاتصال تُحفظ على الجهاز، ويُختبر الأساسي ثم البديل
 async function bindNetwork(root) {
   const $ = (q) => root.querySelector(q);
-  const mode = $('#net-mode'), s1 = $('#net-server'), s2 = $('#net-server2'), ident = $('#net-ident'), out = $('#net-msg');
+  const mode = $('#net-mode'), s1 = $('#net-server'), s2 = $('#net-server2'), out = $('#net-msg');
   const addrType = $('#net-addr-type'), label = $('#net-server-label'), dhcpNote = $('#net-dhcp-note');
   if (!mode) return;
   mode.value = await getSetting('netMode', 'internet');
   addrType.value = await getSetting('netAddrType', 'static');
   const syncType = () => {
     const dhcp = addrType.value === 'dhcp';
-    label.textContent = dhcp ? 'اسم الخادم الداخلي (DNS)' : 'عنوان الخادم الأساسي (IP ثابت)';
-    s1.placeholder = dhcp ? 'http://aqli:8080' : 'http://192.168.1.10:8080';
+    label.textContent = dhcp ? 'اسم الخادم الداخلي (DNS)' : 'عنوان الخادم الأساسي (IP أو DNS)';
+    s1.placeholder = dhcp ? 'https://aqli-server.internal:8443' : 'https://192.168.0.100:8443';
     dhcpNote.hidden = !dhcp;
   };
   syncType();
   addrType.addEventListener('change', syncType);
   s1.value = (await getSetting('netServer', '')) || (addrType.value === 'dhcp' ? DEFAULT_SERVER : '');
   s2.value = await getSetting('netServer2', '');
-  ident.value = await getSetting('netIdentity', '');
   const show = (t, ok = true) => { out.textContent = t; out.className = `status ${ok ? 'status--ok' : 'status--err'}`; };
+  const apkUpdateBox = $('#net-apk-update-box');
+  const apkUpdateButton = $('#net-apk-update');
+  const apkUpdateMessage = $('#net-apk-update-msg');
+  if (apkUpdateBox && apkUpdateButton && apkUpdateMessage) {
+    const nativeApkUpdates = typeof window.AqliApp?.checkApkUpdate === 'function';
+    apkUpdateBox.hidden = !nativeApkUpdates;
+    if (nativeApkUpdates) {
+      window.__aqliApkUpdate = (event) => {
+        const messages = {
+          checking: 'أتحقق من وجود إصدار أحدث على خادم المؤسسة…',
+          downloading: `وجدت ${event.releaseName || 'تحديثاً'}؛ جارٍ تنزيله والتحقق منه…`,
+          verified: `تم التحقق من الإصدار ${event.versionName || event.versionCode}. سيعرض Android نافذة تأكيد التثبيت.${event.notes ? ` ملاحظات: ${event.notes}` : ''}`,
+          uptodate: `التطبيق محدّث بالفعل (الإصدار ${event.versionName || event.versionCode}) ✓`,
+          permission: event.message || 'اسمح للتطبيق بطلب تثبيت APK، ثم عد إلى التطبيق.',
+          installing: 'فتح Android نافذة التثبيت؛ أكّد التحديث لإكماله.',
+          error: `تعذّر تحديث APK: ${event.message || 'خطأ غير معروف'}`,
+        };
+        apkUpdateMessage.textContent = messages[event.type] || 'تحديث APK قيد التنفيذ…';
+        apkUpdateMessage.className = `status ${event.type === 'error' ? 'status--err' : 'status--ok'}`;
+        if (event.type !== 'checking' && event.type !== 'downloading') apkUpdateButton.disabled = false;
+      };
+      apkUpdateButton.addEventListener('click', () => {
+        if (mode.value !== 'lan') {
+          apkUpdateMessage.textContent = 'اختر «شبكة داخلية» واتصل بشبكة خادم المؤسسة أولاً.';
+          apkUpdateMessage.className = 'status status--err';
+          return;
+        }
+        let origin;
+        try { origin = secureHttpsOrigin(s1.value); }
+        catch (err) {
+          apkUpdateMessage.textContent = err.message;
+          apkUpdateMessage.className = 'status status--err';
+          return;
+        }
+        if (!origin) {
+          apkUpdateMessage.textContent = 'أدخل عنوان HTTPS للخادم واحفظه أولاً.';
+          apkUpdateMessage.className = 'status status--err';
+          return;
+        }
+        apkUpdateButton.disabled = true;
+        apkUpdateMessage.textContent = 'أبدأ فحص تحديث APK…';
+        apkUpdateMessage.className = 'status';
+        window.AqliApp.checkApkUpdate(origin);
+      });
+    }
+  }
   // طريقة الاتصال تُحفظ فور اختيارها (لا تنتظر زر حفظ، فيعود التطبيق إليها بعد الخروج)
   mode.addEventListener('change', async () => {
     await setSetting('netMode', mode.value);
@@ -1101,14 +1150,16 @@ async function bindNetwork(root) {
     await loginState();
   });
   $('#net-save').addEventListener('click', async () => {
-    const a = clean(s1.value), b = clean(s2.value);
-    if (mode.value === 'lan' && !/^https?:\/\//.test(a)) return show('اكتب عنوان الخادم الأساسي بصيغة https://…', false);
-    if ((a && !/^https?:\/\//.test(a)) || (b && !/^https?:\/\//.test(b))) return show('العناوين تبدأ بـ https://', false);
+    let a, b;
+    try {
+      a = secureHttpsOrigin(s1.value);
+      b = secureHttpsOrigin(s2.value);
+    } catch (err) { return show(err.message, false); }
+    if (mode.value === 'lan' && !a) return show('أدخل عنوان HTTPS الأساسي للخادم قبل اختيار الشبكة الداخلية.', false);
     await setSetting('netMode', mode.value);
     await setSetting('netAddrType', addrType.value);
     await setSetting('netServer', a);
     await setSetting('netServer2', b);
-    await setSetting('netIdentity', ident.value.trim().toUpperCase());
     show('تم الحفظ على هذا الجهاز ✓');
   });
   const probe = async (addr) => {
@@ -1119,13 +1170,15 @@ async function bindNetwork(root) {
     finally { clearTimeout(t); }
   };
   $('#net-test').addEventListener('click', async () => {
-    const list = [clean(s1.value), clean(s2.value)].filter((x) => /^https?:\/\//.test(x));
+    let list;
+    try { list = [secureHttpsOrigin(s1.value), secureHttpsOrigin(s2.value)].filter(Boolean); }
+    catch (err) { return show(err.message, false); }
     if (!list.length) return show('اكتب عنواناً أولاً.', false);
     show('أختبر الاتصال…');
     for (const addr of list) {
       if (await probe(addr)) return show(`الخادم يستجيب عبر ${addr} ✓`);
     }
-    show('لا يستجيب أي عنوان. تحقق من الشبكة أو العنوان.', false);
+    show('تعذّر الاتصال الآمن. تحقق من الشبكة والعنوان، وثبّت شهادة الخادم الموثوقة على الهاتف.', false);
   });
 }
 

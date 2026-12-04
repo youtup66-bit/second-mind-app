@@ -40,6 +40,16 @@ jobs:
           # إصدار الصفحة المضمّنة (يُقارن به التحديث من داخل التطبيق)
           grep -o 'const VERSION = [0-9]*' sw.js | grep -o '[0-9]*$' > android/app/src/main/assets/app/version.txt
 
+      - name: التحقق من شهادة CA المضمّنة
+        run: |
+          CA=android/app/src/main/res/raw/aqli_ca.cer
+          openssl x509 -inform DER -in "$CA" -out "$RUNNER_TEMP/aqli-ca.pem"
+          openssl x509 -in "$RUNNER_TEMP/aqli-ca.pem" -noout -ext basicConstraints | grep -q 'CA:TRUE' || {
+            echo "aqli_ca.cer must be a CA certificate. Replace it with the public CA exported by the Windows server setup."
+            exit 1
+          }
+          openssl verify -CAfile "$RUNNER_TEMP/aqli-ca.pem" "$RUNNER_TEMP/aqli-ca.pem"
+
       - name: حقن إعداد Firebase من السر (لا يُحفظ في المستودع)
         env:
           FIREBASE_CONFIG: ${{ secrets.FIREBASE_CONFIG }}

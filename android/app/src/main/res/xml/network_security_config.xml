@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- إعداد الأمان للشبكة: يثق التطبيق بشهادة خادم المؤسسة الداخلي فقط (ملف aqli_ca في res/raw)،
-     ولا يثق بأي شهادة أخرى لهذا العنوان. بقية الإنترنت يبقى كما هو. -->
+<!-- يثق التطبيق بجهة الثقة الداخلية للشبكة المؤسسية مع بقاء تحقق اسم الخادم وصلاحية شهادته مفعّلاً. -->
 <network-security-config>
-    <domain-config>
-        <domain includeSubdomains="false">192.168.2.250</domain>
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
+            <certificates src="system" />
             <certificates src="@raw/aqli_ca" />
         </trust-anchors>
-    </domain-config>
+    </base-config>
 </network-security-config>

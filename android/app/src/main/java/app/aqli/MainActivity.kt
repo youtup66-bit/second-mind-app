@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private lateinit var web: WebView
+    private lateinit var apkUpdater: ApkUpdater
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingShare: String? = null
     private val assets by lazy {
@@ -62,6 +63,11 @@ class MainActivity : ComponentActivity() {
         fun update() {
             updater.run()
         }
+
+        @JavascriptInterface
+        fun checkApkUpdate(serverOrigin: String) {
+            apkUpdater.check(serverOrigin)
+        }
     }
 
     // جسر بسيط يقرأه التطبيق: هل توجد صورة مشاركة؟ ويأخذها مرة واحدة
@@ -81,6 +87,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         web = WebView(this)
+        apkUpdater = ApkUpdater(this, web)
         setContentView(web)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -163,6 +170,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         handleIntent(intent)
         if (pendingShare != null) web.loadUrl("$START_URL#/chats?share=1")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::apkUpdater.isInitialized) apkUpdater.resumePendingInstall()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
