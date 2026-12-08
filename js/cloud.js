@@ -179,9 +179,32 @@ export async function orgExists() {
 export async function signIn(username, password) {
   if (await lanOn().catch(() => false)) { await lanLogin(username, password); return lanSession(); }
   const { auth, A } = await api();
+  if (!A.browserLocalPersistence) throw new CloudError('هذا الجهاز لا يدعم حفظ جلسة Firebase.', 'NO_PERSISTENCE');
+  await run(() => A.setPersistence(auth, A.browserLocalPersistence));
   const email = String(username || '').includes('@') ? String(username).trim() : toEmail(username);
   await run(() => A.signInWithEmailAndPassword(auth, email, password));
   return session();
+}
+
+// دخول Firebase مستقل عن مصدر بيانات المؤسسة: يثبت الهوية ويحفظ الجلسة فقط.
+export async function signInWithFirebase(username, password) {
+  const { auth, A } = await api();
+  if (!A.browserLocalPersistence) throw new CloudError('هذا الجهاز لا يدعم حفظ جلسة Firebase.', 'NO_PERSISTENCE');
+  await run(() => A.setPersistence(auth, A.browserLocalPersistence));
+  const email = String(username || '').includes('@') ? String(username).trim() : toEmail(username);
+  await run(() => A.signInWithEmailAndPassword(auth, email, password));
+  cacheRole(null);
+  await setSettingsAccount(null);
+  const user = auth.currentUser;
+  return { user: { id: user.uid, email: user.email || '' } };
+}
+
+export async function firebaseIdentity() {
+  if (!(await cloudConfig())) return null;
+  const { auth } = await api();
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  return user ? { user: { id: user.uid, email: user.email || '' } } : null;
 }
 
 // ---- الحساب: كلمة المرور والاستعادة ----
@@ -220,8 +243,9 @@ export async function sendReset(email) {
 
 export async function signOut() {
   window.dispatchEvent(new Event('sm:signout'));
-  if (await lanOn().catch(() => false)) await lanLogout().catch(() => {});
+  await lanLogout().catch(() => {});
   if (fb) await fb.A.signOut(fb.auth).catch(() => {});
+  await deleteSetting('firebaseBootstrap');
   cacheRole(null);
   await setSettingsAccount(null);
 }
