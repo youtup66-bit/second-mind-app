@@ -26,4 +26,5 @@ $arguments = @(
 if ($LASTEXITCODE -ne 0) { throw 'Windows administration app build failed.' }
 Copy-Item (Join-Path $PSScriptRoot 'app.config') (Join-Path $output 'AqliAdmin.exe.config') -Force
 Get-ChildItem -Path $PSScriptRoot -Filter '*-Server*.ps1' | Copy-Item -Destination $output -Force
+Copy-Item (Join-Path $PSScriptRoot 'Set-NetworkAdapter.ps1') -Destination $output -Force
 Write-Host "Build output: $(Join-Path $output 'AqliAdmin.exe')"

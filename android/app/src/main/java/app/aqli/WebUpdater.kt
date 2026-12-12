@@ -73,18 +73,32 @@ class WebUpdater(
         try { context.assets.open("app/${WebUpdate.VERSION_FILE}").bufferedReader().readText().trim() } catch (e2: Exception) { "" }
     }
 
-    fun run() {
+    fun run(serverOrigin: String? = null) {
         scope.launch {
             try {
-                val manifest = JSONObject(fetchText(WebUpdate.BASE + WebUpdate.MANIFEST))
+                val origin = serverOrigin?.let(::normalizeServerOrigin)
+                val manifestUrl = if (origin == null) WebUpdate.BASE + WebUpdate.MANIFEST else "$origin/api/web-updates/latest"
+                val manifest = JSONObject(fetchText(manifestUrl))
+                if (!manifest.optBoolean("ok", true)) throw IllegalStateException(manifest.optString("error", "تعذر قراءة نسخة الخادم"))
                 val remote = manifest.getString("version")
+                val remoteNumber = remote.toLongOrNull() ?: throw IllegalStateException("رقم إصدار التحديث غير صالح")
                 val current = currentVersion()
                 if (remote == current) {
                     emit(JSONObject().put("type", "uptodate").put("version", current))
                     return@launch
                 }
+                val currentNumber = current.toLongOrNull()
+                if (currentNumber != null && remoteNumber < currentNumber) throw IllegalStateException("نسخة الخادم أقدم من النسخة المثبتة")
                 val files = manifest.getJSONArray("files")
                 val total = files.length()
+                if (total !in 3..800) throw IllegalStateException("قائمة ملفات التحديث غير صالحة")
+                val downloadBase = if (origin == null) WebUpdate.BASE else {
+                    val base = manifest.optString("downloadBase", "")
+                    if (!base.startsWith("/api/web-updates/releases/") || base.contains("..") || !base.endsWith("/")) {
+                        throw IllegalStateException("رابط ملفات التحديث من الخادم غير صالح")
+                    }
+                    origin + base
+                }
                 emit(JSONObject().put("type", "start").put("total", total).put("version", remote))
 
                 val tmp = File(context.filesDir, "${WebUpdate.FOLDER}-new")
@@ -93,10 +107,14 @@ class WebUpdater(
                 for (i in 0 until total) {
                     val item = files.getJSONObject(i)
                     val rel = item.getString("path")
-                    if (rel.contains("..")) throw IllegalStateException("مسار غير صالح في التحديث")
+                    if (!isSafeRelativePath(rel)) throw IllegalStateException("مسار غير صالح في التحديث")
+                    val sha256 = item.getString("sha256")
+                    if (!sha256.matches(Regex("[A-Fa-f0-9]{64}"))) throw IllegalStateException("بصمة ملف التحديث غير صالحة")
                     val target = File(tmp, rel)
                     target.parentFile?.mkdirs()
-                    downloadVerified(WebUpdate.BASE + rel, target, item.getString("sha256"))
+                    val basePath = if (origin == null) "" else manifest.getString("downloadBase")
+                    val downloadUrl = if (origin == null) WebUpdate.BASE + rel else origin + basePath + rel
+                    downloadVerified(downloadUrl, target, sha256)
                     emit(JSONObject().put("type", "progress").put("done", i + 1).put("total", total))
                 }
                 File(tmp, WebUpdate.VERSION_FILE).writeText(remote)
@@ -109,6 +127,23 @@ class WebUpdater(
                 emit(JSONObject().put("type", "error").put("message", e.message ?: "تعذّر التحديث، تحقق من الإنترنت"))
             }
         }
+    }
+
+    private fun normalizeServerOrigin(value: String): String {
+        val uri = java.net.URI(value.trim().trimEnd('/'))
+        if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null || uri.query != null || uri.fragment != null ||
+            (uri.path != null && uri.path.isNotEmpty() && uri.path != "/")) {
+            throw IllegalStateException("عنوان خادم التحديث يجب أن يكون HTTPS صالحاً")
+        }
+        return "https://${uri.rawAuthority}"
+    }
+
+    private fun isSafeRelativePath(value: String): Boolean {
+        if (value.isBlank() || value.length > 240 || value.startsWith('/') || value.contains('\\') || value.contains('\u0000')) return false
+        val parts = value.split('/')
+        return parts.all { it.isNotEmpty() && it != "." && it != ".." && !it.startsWith('.') } &&
+            (parts.size == 1 && value in setOf("index.html", "sw.js", "manifest.webmanifest") ||
+                parts.size > 1 && parts[0] in setOf("js", "css", "icons", "assets", "fonts", "images", "models", "audio", "sounds"))
     }
 
     private fun fetchText(url: String): String {

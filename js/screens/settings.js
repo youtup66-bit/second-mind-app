@@ -128,9 +128,9 @@ export async function mount(root) {
 
     <section class="card" id="network">
       <h2>الشبكة</h2>
-      <p class="muted">اختر طريقة الاتصال. «الإنترنت» كما هو الآن، و«شبكة داخلية» يتصل بالخادم في المؤسسة عند تفعيله.</p>
+      <p class="muted">اختر طريقة الاتصال. «Firebase / الإنترنت» يستخدم Firebase لتسجيل الدخول إلى المؤسسة. «شبكة داخلية» يوجّه تسجيل الدخول والمهام إلى خادم المؤسسة المحلي.</p>
       <label class="look-row"><span>طريقة الاتصال</span>
-        <select id="net-mode"><option value="internet">الإنترنت</option><option value="lan">شبكة داخلية (خادم المؤسسة)</option></select></label>
+        <select id="net-mode"><option value="internet">Firebase / الإنترنت</option><option value="lan">شبكة داخلية (خادم المؤسسة)</option></select></label>
       <label class="look-row"><span>نوع عنوان الخادم</span>
         <select id="net-addr-type"><option value="static">عنوان IP أو DNS أدخله يدوياً</option><option value="dhcp">DHCP + اسم DNS داخلي</option></select></label>
       <label class="org-field"><span id="net-server-label">عنوان الخادم الأساسي</span>

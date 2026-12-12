@@ -37,6 +37,15 @@ const APP_RELEASE_CHANNELS = new Set(['main', 'dev']);
 const MAX_APP_APK = 200 * 1024 * 1024;
 const MAX_APP_RELEASES = 50;
 const KEEP_APP_APKS = 5;
+const WEB_RELEASES_FILE = path.join(DATA, 'web-releases.json');
+const ACTIVE_WEB_FILE = path.join(DATA, 'active-web.json');
+const WEB_RELEASES_DIR = path.join(DATA, 'web-releases');
+const WEB_STAGING_DIR = path.join(DATA, 'web-staging');
+const MAX_WEB_FILES = 800;
+const MAX_WEB_FILE = 32 * 1024 * 1024;
+const MAX_WEB_TOTAL = 180 * 1024 * 1024;
+const MAX_WEB_RELEASES = 50;
+const KEEP_WEB_RELEASES = 5;
 const MAX_STRUCTURE = 2 * 1024 * 1024; // 2MB
 const ADMIN_FILE = path.join(DATA, 'admin.json');
 const ADMIN_HTML = path.join(__dirname, 'admin.html');
@@ -150,6 +159,49 @@ async function saveApkUpload(req, destination) {
     return { size, sha256: digest.digest('hex') };
   } catch (error) {
     try { fs.unlinkSync(temporary); } catch { /* لا يوجد ملف مؤقت بعد فشل الكتابة */ }
+    throw error;
+  }
+}
+
+function safeWebPath(value) {
+  if (typeof value !== 'string' || !value || value.length > 240 || value.includes('\\') || value.includes('\0') || !/^[A-Za-z0-9._/-]+$/.test(value)) return false;
+  const parts = value.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..' || part.startsWith('.'))) return false;
+  const rootFiles = new Set(['index.html', 'sw.js', 'manifest.webmanifest']);
+  const allowedDirs = new Set(['js', 'css', 'icons', 'assets', 'fonts', 'images', 'models', 'audio', 'sounds']);
+  if (parts.length === 1 && !rootFiles.has(value)) return false;
+  if (parts.length > 1 && !allowedDirs.has(parts[0])) return false;
+  return /\.(html|js|mjs|css|json|webmanifest|svg|png|jpe?g|webp|ico|woff2?|ttf|otf|wasm|bin|mp3|ogg|wav)$/i.test(value);
+}
+
+function parseWebVersion(source) {
+  const match = /(?:const|let)\s+VERSION\s*=\s*['"]?(\d+)['"]?/.exec(source);
+  return match ? Number(match[1]) : 0;
+}
+
+async function saveWebFile(req, destination) {
+  const declaredSize = Number(req.headers['content-length']);
+  if (!Number.isFinite(declaredSize) || declaredSize < 1 || declaredSize > MAX_WEB_FILE) {
+    req.resume();
+    throw Object.assign(new Error('حجم ملف الويب غير صالح أو يتجاوز الحد المسموح'), { status: 413 });
+  }
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const temporary = `${destination}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  let size = 0;
+  const limit = new Transform({
+    transform(chunk, encoding, callback) {
+      size += chunk.length;
+      if (size > MAX_WEB_FILE) return callback(Object.assign(new Error('حجم ملف الويب يتجاوز الحد المسموح'), { status: 413 }));
+      callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(req, limit, fs.createWriteStream(temporary, { flags: 'wx' }));
+    if (size !== declaredSize) throw Object.assign(new Error('حجم الملف المستلم لا يطابق المعلن'), { status: 400 });
+    fs.renameSync(temporary, destination);
+    return size;
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch { /* لا يوجد ملف مؤقت */ }
     throw error;
   }
 }
@@ -436,6 +488,110 @@ async function handleAdmin(req, res, pathname) {
     return sendJson(res, 200, { ok: true, token });
   }
   if (!adminUser(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  if (pathname === '/admin/api/web-updates' && req.method === 'GET') {
+    const releases = readJson(WEB_RELEASES_FILE, []);
+    return sendJson(res, 200, { ok: true, active: readJson(ACTIVE_WEB_FILE, null), releases: Array.isArray(releases) ? releases : [] });
+  }
+  if (pathname === '/admin/api/web-updates/start' && req.method === 'POST') {
+    const body = await readBody(req, 16 * 1024);
+    const version = Number(body.version);
+    const fileCount = Number(body.fileCount);
+    const totalBytes = Number(body.totalBytes);
+    if (!Number.isSafeInteger(version) || version < 1) return sendJson(res, 400, { ok: false, error: 'إصدار الويب غير صالح؛ تحقق من رقم VERSION في sw.js' });
+    if (!Number.isInteger(fileCount) || fileCount < 3 || fileCount > MAX_WEB_FILES ||
+        !Number.isSafeInteger(totalBytes) || totalBytes < 4 || totalBytes > MAX_WEB_TOTAL) {
+      return sendJson(res, 413, { ok: false, error: 'عدد ملفات نسخة الويب أو حجمها يتجاوز الحد المسموح' });
+    }
+    const active = readJson(ACTIVE_WEB_FILE, null);
+    if (active && version <= Number(active.version || 0)) {
+      return sendJson(res, 409, { ok: false, error: 'رقم نسخة الويب يجب أن يكون أحدث من النسخة النشطة (' + active.version + ')' });
+    }
+    const id = crypto.randomBytes(16).toString('hex');
+    const stage = path.join(WEB_STAGING_DIR, id);
+    fs.mkdirSync(stage, { recursive: true });
+    writeJson(path.join(stage, 'upload.json'), {
+      id, version, fileCount, totalBytes,
+      releaseName: String(body.releaseName || ('نسخة ويب ' + version)).trim().slice(0, 80),
+      notes: String(body.notes || '').trim().slice(0, 2000),
+      uploaded: {}, createdAt: Date.now(),
+    });
+    return sendJson(res, 201, { ok: true, uploadId: id });
+  }
+  const webFileUpload = /^\/admin\/api\/web-updates\/([a-f0-9]{32})\/file$/.exec(pathname);
+  if (webFileUpload && req.method === 'PUT') {
+    const id = webFileUpload[1];
+    const stage = path.join(WEB_STAGING_DIR, id);
+    const sessionFile = path.join(stage, 'upload.json');
+    const session = readJson(sessionFile, null);
+    if (!session || session.id !== id) return sendJson(res, 404, { ok: false, error: 'جلسة رفع نسخة الويب غير موجودة' });
+    let relativePath = '';
+    try {
+      const encoded = String(req.headers['x-aqli-web-path'] || '');
+      relativePath = Buffer.from(encoded, 'base64').toString('utf8');
+      if (!encoded || Buffer.from(relativePath, 'utf8').toString('base64') !== encoded || !safeWebPath(relativePath)) throw new Error('bad path');
+    } catch { req.resume(); return sendJson(res, 400, { ok: false, error: 'مسار ملف الويب غير مسموح' }); }
+    if (Object.prototype.hasOwnProperty.call(session.uploaded, relativePath)) { req.resume(); return sendJson(res, 409, { ok: false, error: 'الملف مرفوع مسبقاً' }); }
+    if (Object.keys(session.uploaded).length >= session.fileCount) { req.resume(); return sendJson(res, 409, { ok: false, error: 'اكتمل عدد الملفات المعلن' }); }
+    const declaredSize = Number(req.headers['content-length']);
+    const uploadedBytes = Object.values(session.uploaded).reduce((sum, size) => sum + Number(size || 0), 0);
+    if (!Number.isSafeInteger(declaredSize) || uploadedBytes + declaredSize > session.totalBytes) {
+      req.resume(); return sendJson(res, 413, { ok: false, error: 'إجمالي الملفات يتجاوز الحجم المعلن' });
+    }
+    const destination = path.join(stage, ...relativePath.split('/'));
+    const resolved = path.resolve(destination);
+    if (!resolved.startsWith(path.resolve(stage) + path.sep)) { req.resume(); return sendJson(res, 400, { ok: false, error: 'مسار الملف خارج مجلد الرفع' }); }
+    const size = await saveWebFile(req, destination);
+    session.uploaded[relativePath] = size;
+    writeJson(sessionFile, session);
+    return sendJson(res, 201, { ok: true, path: relativePath, size });
+  }
+  const webUploadAction = /^\/admin\/api\/web-updates\/([a-f0-9]{32})\/(activate|cancel)$/.exec(pathname);
+  if (webUploadAction && webUploadAction[2] === 'cancel' && req.method === 'DELETE') {
+    const stage = path.join(WEB_STAGING_DIR, webUploadAction[1]);
+    fs.rmSync(stage, { recursive: true, force: true });
+    return sendJson(res, 200, { ok: true });
+  }
+  if (webUploadAction && webUploadAction[2] === 'activate' && req.method === 'POST') {
+    const id = webUploadAction[1];
+    const stage = path.join(WEB_STAGING_DIR, id);
+    const sessionFile = path.join(stage, 'upload.json');
+    const session = readJson(sessionFile, null);
+    if (!session || session.id !== id) return sendJson(res, 404, { ok: false, error: 'جلسة رفع نسخة الويب غير موجودة' });
+    const uploadedPaths = Object.keys(session.uploaded || {});
+    const uploadedBytes = Object.values(session.uploaded || {}).reduce((sum, size) => sum + Number(size || 0), 0);
+    if (uploadedPaths.length !== session.fileCount || uploadedBytes !== session.totalBytes ||
+        !uploadedPaths.includes('index.html') || !uploadedPaths.includes('sw.js') || !uploadedPaths.includes('manifest.webmanifest')) {
+      return sendJson(res, 400, { ok: false, error: 'الرفع غير مكتمل أو تنقصه ملفات التطبيق الأساسية' });
+    }
+    const swPath = path.join(stage, 'sw.js');
+    const actualVersion = parseWebVersion(fs.readFileSync(swPath, 'utf8'));
+    if (actualVersion !== session.version) return sendJson(res, 400, { ok: false, error: 'رقم VERSION في sw.js لا يطابق رقم الإصدار المعلن' });
+
+    const body = await readBody(req, 16 * 1024);
+    const releaseName = String(body.releaseName || session.releaseName || ('نسخة ويب ' + actualVersion)).trim().slice(0, 80);
+    const fileManifest = uploadedPaths.sort().map((relativePath) => {
+      const bytes = fs.readFileSync(path.join(stage, ...relativePath.split('/')));
+      return { path: relativePath, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    });
+    const release = {
+      id, version: actualVersion, releaseName, notes: String(body.notes || session.notes || '').trim().slice(0, 2000),
+      uploadedAt: Date.now(), fileCount: uploadedPaths.length, size: uploadedBytes,
+      files: fileManifest,
+    };
+    fs.unlinkSync(sessionFile);
+    fs.mkdirSync(WEB_RELEASES_DIR, { recursive: true });
+    fs.renameSync(stage, path.join(WEB_RELEASES_DIR, id));
+    writeJson(ACTIVE_WEB_FILE, { id, version: actualVersion, activatedAt: Date.now() });
+    const history = readJson(WEB_RELEASES_FILE, []);
+    const next = [release, ...(Array.isArray(history) ? history.filter((item) => item && item.id !== id) : [])].slice(0, MAX_WEB_RELEASES);
+    writeJson(WEB_RELEASES_FILE, next);
+    for (const old of next.slice(KEEP_WEB_RELEASES)) {
+      if (old && /^[a-f0-9]{32}$/.test(String(old.id || '')) && old.id !== id) {
+        fs.rmSync(path.join(WEB_RELEASES_DIR, old.id), { recursive: true, force: true });
+      }
+    }
+    return sendJson(res, 201, { ok: true, release, active: readJson(ACTIVE_WEB_FILE, null) });
+  }
   if (pathname === '/admin/api/app-updates' && req.method === 'GET') {
     const releases = readJson(APP_RELEASES_FILE, { main: [], dev: [] });
     return sendJson(res, 200, {
@@ -657,6 +813,42 @@ async function handleAdmin(req, res, pathname) {
 const handler = async (req, res) => {
   const url = new URL(req.url, 'http://x');
 
+  if (url.pathname === '/api/web-updates/latest' && req.method === 'GET') {
+    const active = readJson(ACTIVE_WEB_FILE, null);
+    const releases = readJson(WEB_RELEASES_FILE, []);
+    const release = active && Array.isArray(releases) ? releases.find((item) => item && item.id === active.id) : null;
+    if (!release || !Array.isArray(release.files)) return sendJson(res, 404, { ok: false, error: 'لا توجد نسخة متصفح مفعلة على الخادم' });
+    return sendJson(res, 200, {
+      ok: true,
+      version: String(release.version),
+      releaseName: release.releaseName,
+      notes: release.notes,
+      downloadBase: `/api/web-updates/releases/${release.id}/`,
+      files: release.files,
+    });
+  }
+  const webReleaseFile = /^\/api\/web-updates\/releases\/([a-f0-9]{32})\/(.+)$/.exec(url.pathname);
+  if (webReleaseFile && (req.method === 'GET' || req.method === 'HEAD')) {
+    let relativePath;
+    try { relativePath = decodeURIComponent(webReleaseFile[2]); } catch { res.writeHead(400); res.end(); return; }
+    const [, id] = webReleaseFile;
+    const releases = readJson(WEB_RELEASES_FILE, []);
+    const release = Array.isArray(releases) ? releases.find((item) => item && item.id === id) : null;
+    const listed = release && Array.isArray(release.files) && release.files.some((item) => item && item.path === relativePath);
+    if (!listed || !safeWebPath(relativePath)) { res.writeHead(404); res.end('not found'); return; }
+    const root = path.resolve(WEB_RELEASES_DIR, id);
+    const file = path.resolve(root, ...relativePath.split('/'));
+    if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end('not found'); return; }
+    res.writeHead(200, {
+      'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'Content-Length': fs.statSync(file).size,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(file).pipe(res);
+  }
+
   const latestAppRelease = /^\/api\/app-updates\/(main|dev)\/latest$/.exec(url.pathname);
   if (latestAppRelease && req.method === 'GET') {
     const channel = latestAppRelease[1];
@@ -723,10 +915,19 @@ const handler = async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
   let rel = decodeURIComponent(url.pathname);
   if (rel.endsWith('/')) rel += 'index.html';
-  const file = path.normalize(path.join(ROOT, rel));
+  let file = path.normalize(path.join(ROOT, rel));
   if (!file.startsWith(ROOT + path.sep) && file !== ROOT) { res.writeHead(403); res.end('forbidden'); return; }
   // لا نعرض ملفات الخادم أو بياناته أو الإعدادات الحساسة
   if (rel.startsWith('/.') || rel.startsWith('/server/') || rel.startsWith('/firebase/') || rel.startsWith('/.github')) { res.writeHead(404); res.end('not found'); return; }
+
+  const activeWeb = readJson(ACTIVE_WEB_FILE, null);
+  if (activeWeb && /^[a-f0-9]{32}$/.test(String(activeWeb.id || ''))) {
+    const activeRoot = path.join(WEB_RELEASES_DIR, activeWeb.id);
+    const activeCandidate = path.resolve(activeRoot, rel.replace(/^[/\\]+/, ''));
+    if (!activeCandidate.startsWith(path.resolve(activeRoot) + path.sep)) { res.writeHead(403); res.end('forbidden'); return; }
+    if (!fs.existsSync(activeCandidate) || !fs.statSync(activeCandidate).isFile()) { res.writeHead(404); res.end('not found'); return; }
+    file = activeCandidate;
+  }
 
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); res.end('not found'); return; }

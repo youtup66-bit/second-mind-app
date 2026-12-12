@@ -161,7 +161,20 @@ if (-not $certificateNeedsCreation) {
   try {
     $pfxData = Get-PfxData -FilePath $pfxPath -Password $pfxPassword
   } catch {
-    throw 'تعذر فتح ملف PFX بهذه الكلمة أو أن الملف غير صالح.'
+    $pfxError = $_.Exception
+    $pfxErrorText = $pfxError.Message
+    while ($pfxError.InnerException) {
+      $pfxError = $pfxError.InnerException
+      $pfxErrorText += ' ' + $pfxError.Message
+    }
+    # Windows reports an explicitly incorrect PFX password as ERROR_INVALID_PASSWORD
+    # (HRESULT_FROM_WIN32(86)); message matching covers localized/provider variants.
+    $wrongPassword = ($pfxError.HResult -eq -2147024810) -or
+      ($pfxErrorText -match '(?i)(password.{0,30}(incorrect|invalid|not correct)|incorrect.{0,20}password|wrong password|network password is not correct|كلمة\s*(المرور|مرور|السر).{0,30}(غير صحيحة|غير صحيحه|خاطئة|خطأ))')
+    if ($wrongPassword) {
+      throw 'كلمة مرور ملف PFX غير صحيحة. تحقق من كلمة المرور الأصلية؛ لم تُعدّل الشهادة.'
+    }
+    throw "ملف PFX غير صالح أو تالف ولا يمكن قراءته: $pfxPath. لم تُعدّل الشهادة."
   }
   $certificate = $pfxData.EndEntityCertificates | Select-Object -First 1
   if (-not $certificate -or $certificate.NotAfter -le (Get-Date)) {

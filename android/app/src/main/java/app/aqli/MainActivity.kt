@@ -65,6 +65,11 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun updateFromServer(serverOrigin: String) {
+            updater.run(serverOrigin)
+        }
+
+        @JavascriptInterface
         fun checkApkUpdate(serverOrigin: String) {
             apkUpdater.check(serverOrigin)
         }
