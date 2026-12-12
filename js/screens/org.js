@@ -136,15 +136,11 @@ function renderFirebasePending(root, identity) {
         <p class="muted">تم تسجيل الدخول عبر Firebase${identity.user.email ? ` باسم <b dir="ltr">${esc(identity.user.email)}</b>` : ''}.</p>
       </div>
       <section class="card org-form">
-        <p class="muted">بيانات المؤسسة لا تُحمّل من Firebase. يلزم ربط هذه الهوية بحساب خادم المؤسسة قبل عرض بيانات الحساب.</p>
-        <button type="button" class="btn btn--ghost org-wide" id="firebase-switch-lan">تسجيل الخروج واختيار خادم المؤسسة</button>
+        <p class="muted">يمكنك متابعة استخدام التطبيق الآن. تُحمّل بيانات المؤسسة عند ضبط الخادم وربط الحساب، ويمكنك إكمال ذلك لاحقاً.</p>
+        <button type="button" class="btn org-wide" id="firebase-continue">متابعة إلى التطبيق</button>
       </section>
     </div>`;
-  root.querySelector('#firebase-switch-lan').addEventListener('click', async () => {
-    await signOut();
-    await setSetting('loginProvider', 'lan');
-    reload();
-  });
+  root.querySelector('#firebase-continue').addEventListener('click', () => { location.hash = '#/home'; });
 }
 
 // ---- الدخول (أو إنشاء المؤسسة إن لم تُنشأ بعد) ----
@@ -267,11 +263,11 @@ async function renderLogin(root, err, firebaseAvailable = true) {
     try {
       const password = root.querySelector('#li-pass').value;
       if (provider.value === 'firebase') {
-        await signOut();
-        const identity = await signInWithFirebase(user, password);
+        await signInWithFirebase(user, password);
         await setSetting('loginProvider', 'firebase');
         await setSetting('firebaseBootstrap', true);
-        renderFirebasePending(root, identity);
+        // لا نجعل إعداد خادم المؤسسة شرطاً لفتح التطبيق بعد نجاح التحقق من الهوية.
+        location.hash = '#/home';
         return;
       }
       await signOut();
