@@ -991,7 +991,9 @@ namespace AqliAdmin
             private readonly Label _webFolderLabel;
             private readonly Label _status;
             private string _apkFolder;
-            private string _webFolder;
+            private string _webFolder;               // مجلد النسخة المحددة للرفع
+            private List<FileInfo> _webFiles = new List<FileInfo>(); // ملفات النسخة المحددة
+            private bool _loadingWebLibrary;
 
             public AppUpdatesDialog(string root)
             {
@@ -1239,13 +1241,24 @@ namespace AqliAdmin
                     AllowUserToDeleteRows = false,
                     AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                     RightToLeft = RightToLeft.Yes,
+                    SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                    MultiSelect = false,
                     RowHeadersVisible = false
                 };
-                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-file-path", HeaderText = "ملف نسخة المتصفح", FillWeight = 60 });
-                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-file-size", HeaderText = "الحجم", FillWeight = 18 });
-                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-file-date", HeaderText = "آخر تعديل", FillWeight = 22 });
+                // الجدول يعرض مجلدات النسخ (web-271، web-272...) في مكتبة النسخ، لا ملفات نسخة واحدة
+                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-ver-folder", HeaderText = "مجلد النسخة", FillWeight = 34 });
+                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-ver-number", HeaderText = "الإصدار", FillWeight = 14 });
+                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-ver-files", HeaderText = "الملفات", FillWeight = 14 });
+                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-ver-size", HeaderText = "الحجم", FillWeight = 14 });
+                _localWebFiles.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-ver-date", HeaderText = "آخر تعديل", FillWeight = 24 });
                 StyleGrid(_localWebFiles);
-                var chooseWebFolder = new Button { Text = "اختيار مجلد نسخة الويب", Width = 190, Height = 36 };
+                _localWebFiles.SelectionChanged += (s, e) =>
+                {
+                    if (_loadingWebLibrary || _localWebFiles.SelectedRows.Count == 0) return;
+                    var path = Convert.ToString(_localWebFiles.SelectedRows[0].Tag);
+                    if (!String.IsNullOrEmpty(path)) LoadWebFolder(path);
+                };
+                var chooseWebFolder = new Button { Text = "اختيار مجلد النسخ", Width = 190, Height = 36 };
                 chooseWebFolder.Click += (s, e) => ChooseWebFolder();
                 StyleActionButton(chooseWebFolder, false);
                 var uploadWeb = new Button { Text = "رفع وتفعيل للمتصفح", Width = 190, Height = 38 };
@@ -1257,7 +1270,7 @@ namespace AqliAdmin
                     TextAlign = ContentAlignment.MiddleRight,
                     AutoEllipsis = true,
                     ForeColor = Color.FromArgb(160, 174, 198),
-                    Text = "اختر مجلد نسخة الويب التي نزّلتها من GitHub."
+                    Text = "اختر مجلد النسخ (مثل aqli-releases\\web)، ثم حدّد النسخة من الجدول."
                 };
                 var webCard = new TableLayoutPanel
                 {
@@ -1331,7 +1344,7 @@ namespace AqliAdmin
                 if (File.Exists(savedWebFolder))
                 {
                     var savedPath = File.ReadAllText(savedWebFolder).Trim();
-                    if (Directory.Exists(savedPath)) LoadWebFolder(savedPath);
+                    if (Directory.Exists(savedPath)) LoadWebLibrary(savedPath);
                 }
                 Shown += async (s, e) => await LoadHistoryAsync();
             }
@@ -1386,10 +1399,12 @@ namespace AqliAdmin
             {
                 using (var folder = new FolderBrowserDialog())
                 {
-                    folder.Description = "اختر مجلد نسخة الويب المستخرجة من GitHub، ويجب أن يحتوي index.html وsw.js";
+                    folder.Description = "اختر مجلد النسخ الذي يحتوي مجلدات مثل web-271 وweb-272 (أو مجلد نسخة واحدة)";
                     folder.ShowNewFolderButton = false;
-                    if (Directory.Exists(_webFolder)) folder.SelectedPath = _webFolder;
-                    if (folder.ShowDialog(this) == DialogResult.OK) LoadWebFolder(folder.SelectedPath);
+                    var savedLibrary = SettingsFilePath("web-folder.txt");
+                    var current = File.Exists(savedLibrary) ? File.ReadAllText(savedLibrary).Trim() : "";
+                    if (Directory.Exists(current)) folder.SelectedPath = current;
+                    if (folder.ShowDialog(this) == DialogResult.OK) LoadWebLibrary(folder.SelectedPath);
                 }
             }
 
@@ -1465,27 +1480,83 @@ namespace AqliAdmin
                     var versionMatch = System.Text.RegularExpressions.Regex.Match(sw, @"(?:const|let)\s+VERSION\s*=\s*['""]?(\d+)");
                     if (!versionMatch.Success) throw new InvalidOperationException("تعذر قراءة رقم VERSION من sw.js.");
                     var version = versionMatch.Groups[1].Value;
-                    _localWebFiles.Rows.Clear();
-                    foreach (var file in files)
-                    {
-                        var relative = WebRelativePath(fullPath, file.FullName);
-                        var size = file.Length >= 1024 * 1024 ? (file.Length / (1024d * 1024d)).ToString("0.0") + " MB" : (file.Length / 1024d).ToString("0") + " KB";
-                        var row = _localWebFiles.Rows.Add(relative, size, file.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
-                        _localWebFiles.Rows[row].Tag = file.FullName;
-                    }
+                    _webFiles = files;
                     _webFolder = fullPath;
-                    _webFolderLabel.Text = "الإصدار " + version + " • " + files.Count + " ملف • " + fullPath;
-                    _status.Text = "تم فحص ملفات الويب الأساسية؛ ارفع النسخة لتفعيلها على الخادم والمتصفح.";
+                    _webFolderLabel.Text = "المحددة: " + Path.GetFileName(fullPath) + " • الإصدار " + version + " • " + files.Count + " ملف";
+                    _status.Text = "النسخة " + version + " جاهزة. اضغط «رفع وتفعيل للمتصفح» لرفعها إلى الخادم.";
+                }
+                catch (Exception ex)
+                {
+                    _webFiles = new List<FileInfo>();
+                    _webFolder = null;
+                    _webFolderLabel.Text = "النسخة المحددة غير صالحة.";
+                    _status.Text = "تعذر قراءة مجلد النسخة: " + ex.Message;
+                }
+            }
+
+            private static bool IsWebVersionFolder(string path)
+            {
+                return File.Exists(Path.Combine(path, "index.html")) && File.Exists(Path.Combine(path, "sw.js"));
+            }
+
+            // يعرض مجلدات النسخ داخل مكتبة النسخ (أو المجلد نفسه إن كان نسخة واحدة)، الأحدث أولاً
+            private void LoadWebLibrary(string libraryPath)
+            {
+                _loadingWebLibrary = true;
+                try
+                {
+                    var fullPath = Path.GetFullPath(libraryPath);
+                    var folders = IsWebVersionFolder(fullPath)
+                        ? new List<string> { fullPath }
+                        : Directory.GetDirectories(fullPath).Where(IsWebVersionFolder).ToList();
+                    var rows = new List<Tuple<int, string, int, long, DateTime>>();
+                    foreach (var folder in folders)
+                    {
+                        var version = 0;
+                        try
+                        {
+                            var match = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(folder, "sw.js")),
+                                @"(?:const|let)\s+VERSION\s*=\s*['""]?(\d+)");
+                            if (match.Success) Int32.TryParse(match.Groups[1].Value, out version);
+                        }
+                        catch { /* نعرضها دون رقم */ }
+                        var files = new List<FileInfo>();
+                        try { CollectWebFiles(folder, folder, files); } catch { }
+                        rows.Add(Tuple.Create(version, folder, files.Count, files.Sum(f => f.Length),
+                            files.Count == 0 ? Directory.GetLastWriteTime(folder) : files.Max(f => f.LastWriteTime)));
+                    }
+                    _localWebFiles.Rows.Clear();
+                    foreach (var item in rows.OrderByDescending(r => r.Item1))
+                    {
+                        var size = item.Item4 >= 1024 * 1024 ? (item.Item4 / (1024d * 1024d)).ToString("0.0") + " MB" : (item.Item4 / 1024d).ToString("0") + " KB";
+                        var row = _localWebFiles.Rows.Add(Path.GetFileName(item.Item2), item.Item1 > 0 ? item.Item1.ToString() : "؟",
+                            item.Item3, size, item.Item5.ToString("yyyy-MM-dd HH:mm"));
+                        _localWebFiles.Rows[row].Tag = item.Item2;
+                    }
                     Directory.CreateDirectory(Path.GetDirectoryName(SettingsFilePath("web-folder.txt")));
                     File.WriteAllText(SettingsFilePath("web-folder.txt"), fullPath);
+                    _webFiles = new List<FileInfo>();
+                    _webFolder = null;
+                    if (_localWebFiles.Rows.Count == 0)
+                    {
+                        _webFolderLabel.Text = "لا توجد نسخ في: " + fullPath;
+                        _status.Text = "المجلد لا يحتوي مجلدات نسخ فيها index.html وsw.js.";
+                        return;
+                    }
+                    _localWebFiles.ClearSelection();
+                    _localWebFiles.Rows[0].Selected = true;
                 }
                 catch (Exception ex)
                 {
                     _localWebFiles.Rows.Clear();
+                    _webFiles = new List<FileInfo>();
                     _webFolder = null;
-                    _webFolderLabel.Text = "مجلد نسخة الويب غير صالح.";
-                    _status.Text = "تعذر قراءة مجلد الويب: " + ex.Message;
+                    _webFolderLabel.Text = "مجلد النسخ غير صالح.";
+                    _status.Text = "تعذر قراءة مجلد النسخ: " + ex.Message;
+                    return;
                 }
+                finally { _loadingWebLibrary = false; }
+                LoadWebFolder(Convert.ToString(_localWebFiles.Rows[0].Tag));
             }
 
             private void LoadApkFolder(string folderPath)
@@ -1537,21 +1608,20 @@ namespace AqliAdmin
 
             private async Task UploadWebUpdateAsync()
             {
-                if (String.IsNullOrWhiteSpace(_webFolder) || !Directory.Exists(_webFolder) || _localWebFiles.Rows.Count == 0)
+                if (String.IsNullOrWhiteSpace(_webFolder) || !Directory.Exists(_webFolder) || _webFiles.Count == 0)
                 {
-                    _status.Text = "اختر مجلد نسخة الويب وافحصه أولاً.";
+                    _status.Text = "اختر مجلد النسخ، ثم حدّد النسخة من الجدول.";
                     return;
                 }
                 var files = new List<FileInfo>();
-                foreach (DataGridViewRow row in _localWebFiles.Rows)
+                foreach (var webFile in _webFiles)
                 {
-                    var fullPath = Convert.ToString(row.Tag);
-                    if (String.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
+                    if (!File.Exists(webFile.FullName))
                     {
-                        _status.Text = "أحد ملفات نسخة الويب لم يعد موجوداً؛ أعد اختيار المجلد.";
+                        _status.Text = "أحد ملفات النسخة المحددة لم يعد موجوداً؛ حدّد النسخة من جديد.";
                         return;
                     }
-                    files.Add(new FileInfo(fullPath));
+                    files.Add(new FileInfo(webFile.FullName));
                 }
                 var sw = File.ReadAllText(Path.Combine(_webFolder, "sw.js"));
                 var versionMatch = System.Text.RegularExpressions.Regex.Match(sw, @"(?:const|let)\s+VERSION\s*=\s*['""]?(\d+)");
