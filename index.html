@@ -59,11 +59,21 @@
     // فحص الإقلاع: إن لم يبدأ التطبيق خلال ٦ ثوانٍ نعرض زر إعادة تحميل نظيفة (بياناتك لا تُمس)
     (function () {
       var errs = [];
-      window.addEventListener('error', function (e) { errs.push(e.message || String(e)); }, true);
+      // فشل تحميل ملف (سكربت أو نمط) لا يحمل رسالة، فنسجّل اسم الملف بدلها
+      window.addEventListener('error', function (e) {
+        var t = e.target;
+        errs.push(e.message || (t && (t.src || t.href) ? 'تعذّر تحميل ' + (t.src || t.href) : String(e)));
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        errs.push(String(e.reason && e.reason.message || e.reason));
+      });
       setTimeout(function () {
         if (window.__appReady) return;
         document.getElementById('boot-err').textContent = errs.slice(-2).join(' | ');
         document.getElementById('boot-fail').hidden = false;
+        // شاشة البداية فوق كل شيء: نزيلها حتى تظهر رسالة الفشل وزر إعادة التحميل
+        var splash = document.getElementById('boot-splash');
+        if (splash) splash.remove();
       }, 6000);
       document.getElementById('boot-reload').onclick = function () {
         // نمسح نسخ واجهة التطبيق فقط (second-mind-v…)، ونُبقي النماذج والأصوات المنزّلة،
