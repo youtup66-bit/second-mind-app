@@ -204,12 +204,12 @@ async function renderLogin(root, err, firebaseAvailable = true) {
   const liBtn = root.querySelector('#li-go');
   const provider = root.querySelector('#li-provider');
   const rememberedProvider = await getSetting('loginProvider', null);
-  provider.value = firebaseAvailable ? (rememberedProvider || 'lan') : 'lan';
+  provider.value = firebaseAvailable ? (rememberedProvider || 'firebase') : 'lan';
   const providerHelp = root.querySelector('#li-provider-help');
   const updateProviderHelp = () => {
     providerHelp.textContent = provider.value === 'lan'
-      ? 'يتحقق خادم المؤسسة من الحساب ويحمّل بياناته عند الاتصال.'
-      : 'يتحقق Firebase من الهوية ويحفظ جلسة الدخول؛ لا تُحمّل بيانات المؤسسة من Firebase.';
+      ? 'دخول بكلمة مرور الخادم للحسابات القديمة غير المرتبطة فقط. بعد ربط الحساب، استخدم دخول Firebase ثم يتولى التطبيق الاتصال بالخادم.'
+      : 'يتحقق Firebase من الهوية ويحفظ الجلسة. اربط الحساب بالخادم مرة واحدة من الإعدادات ← الشبكة باستخدام رمز المدير.';
     root.querySelector('#li-act').hidden = !firebaseAvailable || provider.value !== 'firebase';
     root.querySelector('#li-forgot').hidden = !firebaseAvailable || provider.value !== 'firebase';
   };

@@ -2974,10 +2974,12 @@ namespace AqliAdmin
             update.Click += async (s, e) => await UpdateAccountAsync();
             var refresh = new Button { Text = "تحديث القائمة", Dock = DockStyle.Fill };
             refresh.Click += async (s, e) => await LoadUsersAsync();
+            var linkFirebase = new Button { Text = "إصدار رمز ربط Firebase", Dock = DockStyle.Fill };
+            linkFirebase.Click += async (s, e) => await IssueFirebaseLinkCodeAsync();
             editor.Controls.Add(create, 0, 2);
             editor.Controls.Add(update, 1, 2);
             editor.Controls.Add(refresh, 2, 2);
-            editor.SetColumnSpan(refresh, 2);
+            editor.Controls.Add(linkFirebase, 3, 2);
             _usersGrid = new DataGridView
             {
                 Dock = DockStyle.Fill,
@@ -2993,6 +2995,7 @@ namespace AqliAdmin
             _usersGrid.Columns.Add("name", "الاسم");
             _usersGrid.Columns.Add("role", "الدور");
             _usersGrid.Columns.Add("node", "الفرع");
+            _usersGrid.Columns.Add("firebase", "Firebase");
             _usersGrid.Columns.Add("state", "الحالة");
             _usersGrid.Columns.Add(new DataGridViewButtonColumn { Name = "toggle", HeaderText = "الإجراء", Text = "تفعيل / تعطيل", UseColumnTextForButtonValue = false });
             _usersGrid.SelectionChanged += (s, e) => SelectAccount();
@@ -3348,7 +3351,7 @@ namespace AqliAdmin
                     var user = item as Dictionary<string, object>;
                     if (user == null) continue;
                     var state = Truth(user, "disabled") ? "معطّل" : Truth(user, "active") ? "مفعّل" : Truth(user, "pendingInvite") ? "بانتظار التفعيل" : "غير مفعّل";
-                    var row = _usersGrid.Rows.Add(StringValue(user, "username"), StringValue(user, "name"), NodeType(StringValue(user, "role")), StringValue(user, "node"), state,
+                    var row = _usersGrid.Rows.Add(StringValue(user, "username"), StringValue(user, "name"), NodeType(StringValue(user, "role")), StringValue(user, "node"), Truth(user, "firebaseLinked") ? "مرتبط" : "غير مرتبط", state,
                         Truth(user, "disabled") ? "تفعيل" : "تعطيل");
                     _usersGrid.Rows[row].Tag = user;
                 }
@@ -3383,8 +3386,27 @@ namespace AqliAdmin
                     { "role", Convert.ToString(_accountRole.SelectedItem ?? "member") }
                 }, true);
                 MessageBox.Show(this, "اسم المستخدم: " + StringValue(result, "username") + Environment.NewLine +
-                    "رمز التفعيل (يظهر مرة واحدة): " + StringValue(result, "code") + Environment.NewLine +
-                    "صالح لمدة ٤٨ ساعة.", "حساب جديد", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    "رمز الربط (يظهر مرة واحدة): " + StringValue(result, "code") + Environment.NewLine +
+                    "صالح لمدة ٤٨ ساعة. سجّل الدخول عبر Firebase ثم أدخل الرمز في إعدادات الشبكة بالتطبيق.", "حساب جديد", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                await LoadUsersAsync();
+            }
+            catch (Exception ex) { _accountStatus.Text = ex.Message; }
+        }
+
+        private async Task IssueFirebaseLinkCodeAsync()
+        {
+            if (_usersGrid.CurrentRow == null) { _accountStatus.Text = "اختر حساباً من القائمة أولاً."; return; }
+            var user = _usersGrid.CurrentRow.Tag as Dictionary<string, object>;
+            if (user == null) return;
+            try
+            {
+                var result = await ApiAsync("/admin/api/users/firebase-link-code", HttpMethod.Post,
+                    new Dictionary<string, object> { { "username", StringValue(user, "username") } }, true);
+                MessageBox.Show(this,
+                    "اسم المستخدم: " + StringValue(result, "username") + Environment.NewLine +
+                    "رمز ربط Firebase (يظهر مرة واحدة): " + StringValue(result, "code") + Environment.NewLine +
+                    "صالح لمدة 48 ساعة. أدخله في التطبيق بعد تسجيل الدخول عبر Firebase.",
+                    "ربط حساب Firebase", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 await LoadUsersAsync();
             }
             catch (Exception ex) { _accountStatus.Text = ex.Message; }

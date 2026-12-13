@@ -22,6 +22,7 @@ $env:AQLI_HTTPS_PORT = [string]$config.httpsPort
 $env:AQLI_HTTPS_ONLY = '1'
 $env:AQLI_DNS_NAME = [string]$config.dnsName
 $env:AQLI_ADAPTER_MAC = [string]$config.adapterMac
+$env:AQLI_PROJECT_ID = if (-not [string]::IsNullOrWhiteSpace([string]$config.firebaseProjectId)) { [string]$config.firebaseProjectId } else { 'second-mind-dev-d0666' }
 $env:AQLI_PFX = [string]$config.pfxPath
 $env:AQLI_PFX_PASS = $pfxPassword
 $env:AQLI_DATA = [string]$config.dataPath

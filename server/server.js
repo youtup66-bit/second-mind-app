@@ -100,12 +100,22 @@ function newSession(user) {
   sessions.set(token, { user, exp: Date.now() + SESSION_MS });
   return token;
 }
-function userFromAuth(req) {
-  const m = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '');
+async function userFromAuth(req) {
+  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
   if (!m) return null;
-  const s = sessions.get(m[1]);
-  if (!s || s.exp < Date.now()) { sessions.delete(m[1]); return null; }
-  return s.user;
+  const token = m[1];
+  if (/^[0-9a-f]{64}$/.test(token)) {
+    const s = sessions.get(token);
+    if (!s || s.exp < Date.now()) { sessions.delete(token); return null; }
+    const rec = users()[s.user];
+    return rec && !rec.disabled && !rec.firebaseUid ? { username: s.user, uid: '' } : null;
+  }
+  let uid;
+  try { uid = await verifyFirebaseToken(firebaseBearer(req)); } catch { return null; }
+  const found = Object.entries(users()).find(([, rec]) => rec.firebaseUid === uid);
+  if (!found) return { unlinked: true, uid };
+  if (found[1].disabled) return { disabled: true, uid };
+  return { username: found[0], uid };
 }
 
 // ---------- أدوات الطلب والرد ----------
@@ -218,6 +228,11 @@ async function fbCerts() {
   return certCache.certs;
 }
 const b64url = (x) => Buffer.from(x.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+function firebaseBearer(req) {
+  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+  if (!m || (!req.socket.encrypted && !LOCAL.has(req.socket.remoteAddress))) throw new Error('HTTPS required');
+  return m[1];
+}
 // يتحقق من توقيع رمز Firebase ومشروعه، ويُعيد معرّف المستخدم (uid)
 async function verifyFirebaseToken(token) {
   const parts = String(token || '').split('.');
@@ -225,16 +240,22 @@ async function verifyFirebaseToken(token) {
   const [h, p, sig] = parts;
   const header = JSON.parse(b64url(h).toString('utf8'));
   const payload = JSON.parse(b64url(p).toString('utf8'));
+  // لا قيمة افتراضية هنا: خادم بلا مشروع مضبوط يرفض الرموز بدل أن يقبل رموز مشروع التجربة.
+  // سكربتات Windows Admin تضبط AQLI_PROJECT_ID دائماً عند التشغيل.
   const project = process.env.AQLI_PROJECT_ID;
   if (!project) throw new Error('AQLI_PROJECT_ID غير مضبوط على الخادم');
-  if (header.alg !== 'RS256') throw new Error('alg');
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) throw new Error('alg');
   const pem = (await fbCerts())[header.kid];
   if (!pem) throw new Error('kid');
   const ok = crypto.createVerify('RSA-SHA256').update(`${h}.${p}`).verify(pem, b64url(sig));
   if (!ok) throw new Error('signature');
   const now = Math.floor(Date.now() / 1000);
   if (payload.aud !== project || payload.iss !== `https://securetoken.google.com/${project}`) throw new Error('project');
-  if (!(payload.exp > now) || payload.iat > now + 300 || !payload.sub) throw new Error('claims');
+  if (!Number.isSafeInteger(payload.exp) || !Number.isSafeInteger(payload.iat) ||
+      !Number.isSafeInteger(payload.auth_time) || payload.exp <= now || payload.iat > now + 300 ||
+      payload.exp - payload.iat > 3900 || payload.auth_time > now + 300 || payload.auth_time > payload.iat + 300 ||
+      typeof payload.sub !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.sub) ||
+      (payload.user_id !== undefined && payload.user_id !== payload.sub)) throw new Error('claims');
   return payload.sub;
 }
 const backupFile = (uid) => path.join(DATA, 'backups', `${uid.replace(/[^A-Za-z0-9_-]/g, '')}.json`);
@@ -243,9 +264,8 @@ const backupFile = (uid) => path.join(DATA, 'backups', `${uid.replace(/[^A-Za-z0
 async function handleApi(req, res, pathname) {
   // نسخ بيانات الجهاز: يُرسل الجهاز رمز Firebase، والخادم يتحقق منه ثم يحفظ النسخة باسم صاحبها
   if (pathname === '/api/backup' && req.method === 'POST') {
-    const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
     let uid;
-    try { uid = await verifyFirebaseToken(m ? m[1] : ''); } catch (e) { return sendJson(res, 401, { ok: false, error: 'unauthorized: ' + e.message }); }
+    try { uid = await verifyFirebaseToken(firebaseBearer(req)); } catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
     const body = await readBody(req, MAX_BACKUP);
     fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
     const file = backupFile(uid);
@@ -254,11 +274,56 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true, at: Date.now() });
   }
   if (pathname === '/api/backup/info' && req.method === 'GET') {
-    const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
     let uid;
-    try { uid = await verifyFirebaseToken(m ? m[1] : ''); } catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    try { uid = await verifyFirebaseToken(firebaseBearer(req)); } catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
     try { const j = JSON.parse(fs.readFileSync(backupFile(uid), 'utf8')); return sendJson(res, 200, { ok: true, at: j.at }); }
     catch { return sendJson(res, 200, { ok: true, at: 0 }); }
+  }
+
+  // ربط حساب Firebase بحساب المؤسسة مرة واحدة برمز يصدره المدير.
+  if (pathname === '/api/link' && req.method === 'POST') {
+    let token;
+    try { token = firebaseBearer(req); }
+    catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    let uid;
+    try { uid = await verifyFirebaseToken(token); }
+    catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    const body = await readBody(req, 16 * 1024);
+    const name = String(body.username || '').trim().toLowerCase();
+    const code = String(body.code || '').trim().toUpperCase();
+    const all = users();
+    const rec = all[name];
+    const failureKey = `link:${uid}:${name}`;
+    const failure = failures.get(failureKey);
+    if (failure && failure.until > Date.now()) return sendJson(res, 429, { ok: false, error: 'locked' });
+    if (!rec || rec.disabled || !code) return sendJson(res, 401, { ok: false, error: 'link_invalid' });
+    if (rec.firebaseUid) {
+      return rec.firebaseUid === uid
+        ? sendJson(res, 200, { ok: true, user: name, uid })
+        : sendJson(res, 409, { ok: false, error: 'link_conflict' });
+    }
+    const existing = Object.entries(all).find(([u, r]) => r.firebaseUid === uid && u !== name);
+    if (existing) return sendJson(res, 409, { ok: false, error: 'uid_already_linked' });
+    const pending = rec.firebaseLink && rec.firebaseLink.exp > Date.now() && checkPassword(code, rec.firebaseLink)
+      ? rec.firebaseLink
+      : rec.invite && rec.invite.exp > Date.now() && checkPassword(code, rec.invite.code)
+        ? rec.invite
+        : null;
+    if (!pending) {
+      const n = (failure && failure.until <= Date.now() ? 0 : failure?.n || 0) + 1;
+      failures.set(failureKey, { n, until: n >= 8 ? Date.now() + LOCK_MS : 0 });
+      return sendJson(res, 401, { ok: false, error: 'link_invalid' });
+    }
+    failures.delete(failureKey);
+    rec.firebaseUid = uid;
+    rec.created = rec.created || Date.now();
+    delete rec.hash;
+    delete rec.salt;
+    delete rec.invite;
+    delete rec.firebaseLink;
+    all[name] = rec;
+    writeJson(USERS_FILE, all);
+    return sendJson(res, 200, { ok: true, user: name, uid });
   }
 
   // تسجيل الدخول: كلمة المرور تُرسل لأول مرة عبر الشبكة المحلية (HTTP). الحل الكامل HTTPS في الخطوة التالية.
@@ -269,7 +334,7 @@ async function handleApi(req, res, pathname) {
     const f = failures.get(name);
     if (f && f.until > Date.now()) return sendJson(res, 429, { ok: false, error: 'locked' });
     const rec = users()[name];
-    if (!rec || rec.disabled || !pass || !checkPassword(pass, rec)) {
+    if (!rec || rec.disabled || rec.firebaseUid || !pass || !checkPassword(pass, rec)) {
       const expired = f && f.until > 0 && f.until <= Date.now(); // انتهى القفل: نبدأ العدّ من جديد
       const n = (f && !expired ? f.n : 0) + 1;
       failures.set(name, { n, until: n >= 8 ? Date.now() + LOCK_MS : 0 });
@@ -291,6 +356,7 @@ async function handleApi(req, res, pathname) {
     const all = users();
     const rec = all[name];
     const pending = rec && rec.invite;
+    if (rec && rec.firebaseUid) return sendJson(res, 409, { ok: false, error: 'حساب Firebase مرتبط بالفعل' });
     const valid = pending && !rec.disabled && pending.exp > Date.now() && checkPassword(code, pending.code) && pass.length >= 6;
     if (!valid) {
       const expired = f && f.until > 0 && f.until <= Date.now();
@@ -312,8 +378,11 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
-  const user = userFromAuth(req);
-  if (!user) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  const authUser = await userFromAuth(req);
+  if (!authUser) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+  if (authUser.unlinked) return sendJson(res, 401, { ok: false, error: 'firebase_unlinked' });
+  if (authUser.disabled) return sendJson(res, 403, { ok: false, error: 'account_disabled' });
+  const user = authUser.username;
 
   // الهيكل (الكرات والأعضاء وأماكنهم): يقرأه كل حساب مسجّل، ويكتبه المدير فقط
   if (pathname === '/api/structure' && req.method === 'GET') {
@@ -352,7 +421,7 @@ async function handleApi(req, res, pathname) {
         // الأحدث يفوز: لا نكتب فوق تعديل أحدث منه
         if (cur && cur.savedAt && Number(op.at) && Number(op.at) < cur.savedAt) { seen.add(op.id); applied.push(op.id); acked.push(op.id); continue; }
         fs.mkdirSync(DATA, { recursive: true });
-        fs.writeFileSync(`${STRUCTURE_FILE}.tmp`, JSON.stringify({ ...st, savedAt: Number(op.at) || Date.now(), savedBy: user }));
+        fs.writeFileSync(`${STRUCTURE_FILE}.tmp`, JSON.stringify({ ...st, savedAt: Number(op.at) || Date.now(), savedBy: authUser.uid || user }));
         fs.renameSync(`${STRUCTURE_FILE}.tmp`, STRUCTURE_FILE);
       } else {
         continue; // أنواع أخرى تُضاف في المراحل التالية
@@ -367,25 +436,28 @@ async function handleApi(req, res, pathname) {
   if (pathname === '/api/members' && req.method === 'GET') {
     const all = users();
     return sendJson(res, 200, { ok: true, members: Object.entries(all)
-      .filter(([, r]) => r.hash && !r.disabled)
+      .filter(([, r]) => (r.hash || r.firebaseUid) && !r.disabled)
       .map(([u, r]) => ({ username: u, name: r.name || u, role: r.role || 'member', node: r.node || '' })) });
   }
 
   if (pathname === '/api/me' && req.method === 'GET') {
     const rec = users()[user] || {};
-    return sendJson(res, 200, { ok: true, user, name: rec.name || user, role: rec.role || 'member', node: rec.node || '', title: rec.title || '' });
+    return sendJson(res, 200, { ok: true, user, uid: authUser.uid || '', name: rec.name || user, role: rec.role || 'member', node: rec.node || '', title: rec.title || '' });
   }
 
   if (pathname === '/api/tasks' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, tasks: allTasks()[user] || [] });
+    const all = allTasks();
+    return sendJson(res, 200, { ok: true, tasks: all[authUser.uid || user] || all[user] || [] });
   }
   if (pathname === '/api/tasks' && req.method === 'PUT') {
     const body = await readBody(req);
     if (!Array.isArray(body.tasks)) return sendJson(res, 400, { ok: false, error: 'tasks must be an array' });
     const all = allTasks();
-    all[user] = body.tasks.slice(0, MAX_TASKS);
+    const taskKey = authUser.uid || user;
+    if (taskKey !== user && !Array.isArray(all[taskKey])) delete all[user];
+    all[taskKey] = body.tasks.slice(0, MAX_TASKS);
     writeJson(TASKS_FILE, all);
-    return sendJson(res, 200, { ok: true, count: all[user].length });
+    return sendJson(res, 200, { ok: true, count: all[taskKey].length });
   }
   return sendJson(res, 404, { ok: false, error: 'not found' });
 }
@@ -704,8 +776,9 @@ async function handleAdmin(req, res, pathname) {
       role: r.role || 'member',
       node: r.node || '',
       created: r.created || 0,
-      active: !!r.hash && !r.disabled,
+      active: !!(r.hash || r.firebaseUid) && !r.disabled,
       disabled: !!r.disabled,
+      firebaseLinked: !!r.firebaseUid,
       pendingInvite: !!(r.invite && r.invite.exp > Date.now()),
       inviteExp: r.invite ? r.invite.exp : 0,
     })) });
@@ -715,12 +788,25 @@ async function handleAdmin(req, res, pathname) {
     const name = String(body.username || '').trim().toLowerCase();
     if (!/^[a-z0-9._-]{2,32}$/.test(name)) return sendJson(res, 400, { ok: false, error: 'اسم المستخدم بالإنجليزية والأرقام (٢ إلى ٣٢ حرفاً)' });
     const all = users();
-    if (all[name] && all[name].hash) return sendJson(res, 409, { ok: false, error: 'هذا الحساب موجود ومفعّل' });
+    if (all[name] && (all[name].hash || all[name].firebaseUid)) return sendJson(res, 409, { ok: false, error: 'هذا الحساب موجود ومفعّل' });
     const code = crypto.randomBytes(5).toString('hex').toUpperCase(); // ١٠ أحرف، تُعرض مرة واحدة
     const role = ROLES.includes(body.role) ? body.role : 'member';
     const displayName = String(body.name || name).trim().slice(0, 60);
     const node = String(body.node || '').trim().slice(0, 80);
     all[name] = { ...(all[name] || { created: Date.now() }), name: displayName, role, node, invite: { code: hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 } };
+    writeJson(USERS_FILE, all);
+    return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
+  }
+  if (pathname === '/admin/api/users/firebase-link-code' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body.username || '').trim().toLowerCase();
+    const all = users();
+    const rec = all[name];
+    if (!rec || rec.disabled) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود أو معطّل' });
+    if (rec.firebaseUid) return sendJson(res, 409, { ok: false, error: 'الحساب مرتبط بهوية Firebase بالفعل' });
+    const code = crypto.randomBytes(5).toString('hex').toUpperCase();
+    rec.firebaseLink = { ...hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 };
+    all[name] = rec;
     writeJson(USERS_FILE, all);
     return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
   }
@@ -900,6 +986,11 @@ const handler = async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/')) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Max-Age', '600');
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     try { return await handleApi(req, res, url.pathname); }
     catch (err) { return sendJson(res, err.status || 500, { ok: false, error: err.status ? err.message : 'server error' }); }
   }
@@ -996,6 +1087,10 @@ if (process.argv[2] === 'setadmin-stdin') {
     process.exit(1);
   }
   const all = users();
+  if (all[name]?.firebaseUid) {
+    console.error('This account is linked to Firebase; manage it through the admin account screen.');
+    process.exit(1);
+  }
   all[name] = { ...hashPassword(pass), created: Date.now() };
   writeJson(USERS_FILE, all);
   console.log(`تم إنشاء الحساب: ${name}`);

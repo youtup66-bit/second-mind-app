@@ -2,7 +2,8 @@
 import { IS_DEV, IS_BUNDLED } from '../env.js';
 import { canUpdateApp, appVersion, startAppUpdate } from '../app-update.js';
 import { getSetting, setSetting, deleteSetting, clearAll, clearMessages } from '../storage.js';
-import { lanLogin, lanLogout, lanUser, lanActivate } from '../lan.js';
+import { lanLogin, lanUser, lanActivate } from '../lan.js';
+import { signOut } from '../cloud.js';
 import { DEFAULT_SERVER, secureHttpsOrigin } from '../net-defaults.js';
 import { backupToServer } from '../backup-sync.js';
 import { ROLES, roleOf, applyRole, clearRole, isHex } from '../appearance.js';
@@ -150,7 +151,7 @@ export async function mount(root) {
         <p class="status" id="net-apk-update-msg" role="status"></p>
       </div>
       <div class="org-field" id="net-login-box">
-        <span>دخول حساب الخادم (للمهام في وضع الشبكة الداخلية)</span>
+        <span>دخول قديم بكلمة مرور الخادم (للحسابات التي لم تُربط بعد)</span>
         <input id="net-user" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="اسم المستخدم">
         <input id="net-pass" dir="ltr" type="password" autocomplete="current-password" placeholder="كلمة المرور">
         <div class="text-btns">
@@ -161,11 +162,11 @@ export async function mount(root) {
         <div class="text-btns"><button class="text-btn" type="button" id="net-backup">نسخ بيانات هذا الجهاز إلى خادم المؤسسة</button></div>
         <p class="status" id="net-backup-msg" role="status"></p>
         <details>
-          <summary>تفعيل حساب جديد (برمز من مدير الشبكة)</summary>
+          <summary>ربط Firebase بحساب الخادم (رمز من المدير)</summary>
           <input id="net-act-user" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="اسم المستخدم">
-          <input id="net-act-code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="رمز التفعيل (10 أحرف)">
-          <input id="net-act-pass" dir="ltr" type="password" autocomplete="new-password" placeholder="اختر كلمة سرك (6 أحرف على الأقل)">
-          <div class="text-btns"><button class="text-btn" type="button" id="net-activate">تفعيل</button></div>
+          <input id="net-act-code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="رمز الربط (10 أحرف)">
+          <p class="muted">سجّل الدخول عبر Firebase أولاً. رمز الربط لمرة واحدة وصالح لمدة 48 ساعة.</p>
+          <div class="text-btns"><button class="text-btn" type="button" id="net-activate">ربط الحساب</button></div>
         </details>
       </div>
       <p class="muted">المهام تُحفظ على خادم المؤسسة عند تفعيل «شبكة داخلية» وتسجيل الدخول. المنشورات والمحادثات ما زالت كما هي.</p>
@@ -1127,14 +1128,18 @@ async function bindNetwork(root) {
     await loginState();
   });
   $('#net-activate').addEventListener('click', async () => {
-    const u = $('#net-act-user').value, c = $('#net-act-code').value, p = $('#net-act-pass').value;
-    if (!u.trim() || !c.trim() || !p) return show('اكتب الاسم والرمز وكلمة السر.', false);
+    const u = $('#net-act-user').value, c = $('#net-act-code').value;
+    if (!u.trim() || !c.trim()) return show('اكتب اسم المستخدم ورمز الربط.', false);
     show('أفعّل الحساب…');
     try {
-      await lanActivate(u, c, p);
-      $('#net-act-code').value = ''; $('#net-act-pass').value = '';
-      show('تم تفعيل الحساب. سجّل الدخول الآن بكلمة السر التي اخترتها.');
+      await lanActivate(u, c);
+      await setSetting('netMode', 'lan');
+      mode.value = 'lan';
+      await setSetting('loginProvider', 'firebase');
+      $('#net-act-code').value = '';
+      show('تم ربط Firebase بحساب الخادم. سيُستخدم رمز Firebase عند الاتصال بالخادم.');
     } catch (err) { show(err.message, false); }
+    await loginState();
   });
   $('#net-backup').addEventListener('click', async () => {
     const m = $('#net-backup-msg');
@@ -1145,8 +1150,8 @@ async function bindNetwork(root) {
     } catch (err) { m.textContent = err.message; m.className = 'status status--err'; }
   });
   $('#net-logout').addEventListener('click', async () => {
-    await lanLogout();
-    show('تم تسجيل الخروج من الخادم.');
+    await signOut();
+    show('تم تسجيل الخروج من Firebase وخادم المؤسسة.');
     await loginState();
   });
   $('#net-save').addEventListener('click', async () => {

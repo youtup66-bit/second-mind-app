@@ -25,20 +25,31 @@ export function parseFirebaseConfig(text) {
 }
 
 import { ORG_DEFAULT_TEXT } from './org-default.js';
-import { lanOn, lanToken, lanLogin, lanLogout, lanMe } from './lan.js';
+import { lanOn, lanToken, lanLogin, lanLogout, lanMe, setFirebaseTokenProvider } from './lan.js';
 
 // ---- وضع الشبكة الداخلية: الجلسة من خادم المؤسسة لا من Firebase ----
 // نُعيد للتطبيق الشكل نفسه الذي يتوقعه (member.role = manager | employee)، والدور الداخلي في title
 async function lanSession() {
-  if (!(await lanToken().catch(() => ''))) { cacheRole(null); await setSettingsAccount(null); return null; }
+  const idToken = await firebaseIdToken().catch(() => '');
+  const legacyToken = idToken ? '' : await lanToken().catch(() => '');
+  if (!idToken && !legacyToken) { cacheRole(null); await setSettingsAccount(null); return null; }
   let me;
-  try { me = await lanMe(); } catch { cacheRole(null); await setSettingsAccount(null); return null; }
+  try { me = await lanMe(); }
+  catch (err) {
+    // انقطاع الشبكة لا يمسح شيئاً؛ نمسح اسم المستخدم فقط إذا رفض الخادم الهوية
+    if (idToken && err && err.code === 'auth') await deleteSetting('lanUser');
+    cacheRole(null);
+    await setSettingsAccount(null);
+    return null;
+  }
+  const stableId = me.uid || me.user;
+  await setSetting('lanUser', me.user);
   const s = {
-    user: { id: me.user },
-    member: { role: me.role === 'manager' ? 'manager' : 'employee', display_name: me.name || me.user, title: me.role, node: me.node || '' },
+    user: { id: stableId, username: me.user },
+    member: { user_id: stableId, role: me.role === 'manager' ? 'manager' : 'employee', display_name: me.name || me.user, title: me.role, node: me.node || '' },
     org: { name: await getSetting('lanOrgName', 'المؤسسة') },
   };
-  await setSettingsAccount(me.user, s.member.role);
+  await setSettingsAccount(stableId, s.member.role);
   cacheRole(s);
   return s;
 }
@@ -88,6 +99,15 @@ export async function api() {
   })();
   try { fb = await loading; return fb; } finally { loading = null; }
 }
+
+export async function firebaseIdToken() {
+  if (!(await cloudConfig())) return '';
+  const { auth } = await api();
+  await auth.authStateReady();
+  return auth.currentUser ? auth.currentUser.getIdToken() : '';
+}
+
+setFirebaseTokenProvider(firebaseIdToken);
 
 // اتصال ثانٍ منفصل (لأدوات المطوّر في نسخة التجربة فقط): ينشئ حسابات تجريبية ويكتب باسمها
 // دون أن يُخرج المطوّر من حسابه في الاتصال الأساسي
@@ -193,6 +213,7 @@ export async function signInWithFirebase(username, password) {
   await run(() => A.setPersistence(auth, A.browserLocalPersistence));
   const email = String(username || '').includes('@') ? String(username).trim() : toEmail(username);
   await run(() => A.signInWithEmailAndPassword(auth, email, password));
+  await deleteSetting('lanUser');
   cacheRole(null);
   await setSettingsAccount(null);
   const user = auth.currentUser;

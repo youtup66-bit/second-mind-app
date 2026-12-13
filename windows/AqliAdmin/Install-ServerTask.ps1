@@ -238,11 +238,13 @@ $dataPath = if ($FromApp) {
 $configDirectory = Join-Path $env:LOCALAPPDATA 'AqliSecond'
 $configPath = Join-Path $configDirectory 'host-config.json'
 $logDirectory = Join-Path $configDirectory 'logs'
-
 $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 $existingConfig = if (Test-Path -LiteralPath $configPath -PathType Leaf) {
   Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 } else { $null }
+$firebaseProjectId = [string]$env:AQLI_PROJECT_ID
+if ([string]::IsNullOrWhiteSpace($firebaseProjectId) -and $existingConfig) { $firebaseProjectId = [string]$existingConfig.firebaseProjectId }
+if ([string]::IsNullOrWhiteSpace($firebaseProjectId)) { $firebaseProjectId = 'second-mind-dev-d0666' }
 $sameRunningPorts = $existingTask -and $existingTask.State -eq 'Running' -and
   $existingConfig -and $existingConfig.httpPort -eq $HttpPort -and $existingConfig.httpsPort -eq $HttpsPort
 if (-not $sameRunningPorts) {
@@ -322,6 +324,7 @@ $config = @{
   httpsPort = $HttpsPort
   pfxPath = $pfxPath
   encryptedPfxPassword = ConvertFrom-SecureString $pfxPassword
+  firebaseProjectId = $firebaseProjectId
   dataPath = $dataPath
   logDirectory = $logDirectory
 }
