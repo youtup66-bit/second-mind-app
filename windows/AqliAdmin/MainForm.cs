@@ -985,6 +985,8 @@ namespace AqliAdmin
             private readonly DataGridView _apkHistory;
             private readonly DataGridView _localApks;
             private readonly DataGridView _localWebFiles;
+            private readonly DataGridView _webReleases;
+            private string _adminToken;
             private readonly Label _apkFolderLabel;
             private readonly Label _webFolderLabel;
             private readonly Label _status;
@@ -1131,6 +1133,47 @@ namespace AqliAdmin
                 webHistoryTab.Controls.Add(_history);
                 var apkHistoryTab = new TabPage("ملفات APK على الخادم");
                 apkHistoryTab.Controls.Add(_apkHistory);
+                // نسخ المتصفح المحفوظة على الخادم: يختار المدير نسخة فيشغّلها الخادم للمتصفحات
+                _webReleases = new DataGridView
+                {
+                    Dock = DockStyle.Fill,
+                    ReadOnly = true,
+                    AllowUserToAddRows = false,
+                    AllowUserToDeleteRows = false,
+                    AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                    RightToLeft = RightToLeft.Yes,
+                    SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                    MultiSelect = false,
+                    RowHeadersVisible = false
+                };
+                _webReleases.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-rel-state", HeaderText = "الحالة", FillWeight = 16 });
+                _webReleases.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-rel-version", HeaderText = "الإصدار", FillWeight = 12 });
+                _webReleases.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-rel-name", HeaderText = "الاسم", FillWeight = 30 });
+                _webReleases.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-rel-date", HeaderText = "تاريخ الرفع", FillWeight = 20 });
+                _webReleases.Columns.Add(new DataGridViewTextBoxColumn { Name = "web-rel-size", HeaderText = "الحجم", FillWeight = 12 });
+                StyleGrid(_webReleases);
+                _webReleases.CellDoubleClick += async (s, e) => { if (e.RowIndex >= 0) await UseWebReleaseAsync(); };
+                var webReleaseActions = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Top,
+                    Height = 46,
+                    FlowDirection = FlowDirection.RightToLeft,
+                    WrapContents = false,
+                    BackColor = Color.FromArgb(23, 34, 59),
+                    Padding = new Padding(6, 4, 6, 4)
+                };
+                var refreshWebReleases = new Button { Text = "تحديث القائمة", Width = 130, Height = 34 };
+                refreshWebReleases.Click += async (s, e) => await LoadWebReleasesAsync();
+                StyleActionButton(refreshWebReleases, false);
+                var useWebRelease = new Button { Text = "تشغيل النسخة المحددة", Width = 190, Height = 34 };
+                useWebRelease.Click += async (s, e) => await UseWebReleaseAsync();
+                StyleActionButton(useWebRelease, true);
+                webReleaseActions.Controls.Add(useWebRelease);
+                webReleaseActions.Controls.Add(refreshWebReleases);
+                var webReleasesTab = new TabPage("نسخ المتصفح على الخادم");
+                webReleasesTab.Controls.Add(_webReleases);
+                webReleasesTab.Controls.Add(webReleaseActions);
+                historyTabs.TabPages.Add(webReleasesTab);
                 historyTabs.TabPages.Add(webHistoryTab);
                 historyTabs.TabPages.Add(apkHistoryTab);
                 foreach (TabPage page in historyTabs.TabPages)
@@ -1789,6 +1832,137 @@ namespace AqliAdmin
                 {
                     password = null;
                 }
+            }
+
+            // اتصال بلوحة الخادم المحلية. تُطلب كلمة المرور مرة واحدة ويُحفظ الرمز طوال فتح الصفحة
+            private async Task<HttpClient> AdminClientAsync(string purpose)
+            {
+                var port = Int32.Parse(GetSavedPort("http-port.txt", 8081));
+                var client = new HttpClient { BaseAddress = new Uri("http://127.0.0.1:" + port + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                if (String.IsNullOrEmpty(_adminToken))
+                {
+                    var password = PromptPassword(purpose, 8);
+                    if (password == null) { client.Dispose(); return null; }
+                    var serializer = new JavaScriptSerializer();
+                    try
+                    {
+                        using (var login = await client.PostAsync("admin/api/login", new StringContent(
+                            serializer.Serialize(new Dictionary<string, object> { { "password", password } }), Encoding.UTF8, "application/json")))
+                        {
+                            password = null;
+                            var loginText = await login.Content.ReadAsStringAsync();
+                            if (!login.IsSuccessStatusCode) throw new InvalidOperationException("كلمة مرور لوحة الخادم غير صحيحة أو الخادم لا يعمل.");
+                            var loginData = serializer.DeserializeObject(loginText) as Dictionary<string, object>;
+                            var token = loginData != null && loginData.ContainsKey("token") ? Convert.ToString(loginData["token"]) : "";
+                            if (String.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("لم يُرجع الخادم رمز دخول.");
+                            _adminToken = token;
+                        }
+                    }
+                    catch { client.Dispose(); throw; }
+                    finally { password = null; }
+                }
+                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _adminToken);
+                return client;
+            }
+
+            private async Task LoadWebReleasesAsync()
+            {
+                _status.Text = "جارٍ تحميل نسخ المتصفح المحفوظة على الخادم...";
+                try
+                {
+                    using (var client = await AdminClientAsync("كلمة مرور لوحة إدارة الخادم لعرض نسخ المتصفح"))
+                    {
+                        if (client == null) { _status.Text = "أُلغي التحميل."; return; }
+                        using (var response = await client.GetAsync("admin/api/web-updates"))
+                        {
+                            var text = await response.Content.ReadAsStringAsync();
+                            if (response.StatusCode == HttpStatusCode.Unauthorized)
+                            {
+                                _adminToken = null;
+                                throw new InvalidOperationException("انتهت جلسة لوحة الخادم؛ اضغط «تحديث القائمة» وأدخل كلمة المرور.");
+                            }
+                            if (!response.IsSuccessStatusCode) throw new InvalidOperationException("فشل الطلب (" + (int)response.StatusCode + ").");
+                            var data = new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
+                            var active = data != null && data.ContainsKey("active") ? data["active"] as Dictionary<string, object> : null;
+                            var activeId = active != null && active.ContainsKey("id") ? Convert.ToString(active["id"]) : "";
+                            var releases = data != null && data.ContainsKey("releases") ? data["releases"] as IEnumerable : null;
+                            _webReleases.Rows.Clear();
+                            if (releases != null)
+                            {
+                                foreach (var item in releases)
+                                {
+                                    var release = item as Dictionary<string, object>;
+                                    if (release == null) continue;
+                                    var id = Convert.ToString(release.ContainsKey("id") ? release["id"] : "");
+                                    var available = release.ContainsKey("available") && Convert.ToBoolean(release["available"]);
+                                    var state = id == activeId ? "تعمل الآن" : available ? "محفوظة" : "حُذفت ملفاتها";
+                                    var uploadedAt = release.ContainsKey("uploadedAt") ? Convert.ToInt64(release["uploadedAt"]) : 0;
+                                    var bytes = release.ContainsKey("size") ? Convert.ToInt64(release["size"]) : 0;
+                                    var row = _webReleases.Rows.Add(state,
+                                        Convert.ToString(release.ContainsKey("version") ? release["version"] : ""),
+                                        Convert.ToString(release.ContainsKey("releaseName") ? release["releaseName"] : ""),
+                                        uploadedAt > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(uploadedAt).LocalDateTime.ToString("yyyy-MM-dd HH:mm") : "",
+                                        bytes >= 1024 * 1024 ? (bytes / (1024d * 1024d)).ToString("0.0") + " MB" : (bytes / 1024d).ToString("0") + " KB");
+                                    _webReleases.Rows[row].Tag = release;
+                                    if (id == activeId) _webReleases.Rows[row].DefaultCellStyle.ForeColor = Color.FromArgb(106, 220, 174);
+                                    else if (!available) _webReleases.Rows[row].DefaultCellStyle.ForeColor = Color.Gray;
+                                }
+                            }
+                            _status.Text = _webReleases.Rows.Count == 0
+                                ? "لا توجد نسخ متصفح محفوظة على الخادم بعد. ارفع نسخة من تبويب «نسخة المتصفح»."
+                                : "اختر نسخة ثم اضغط «تشغيل النسخة المحددة». يحتفظ الخادم بملفات أحدث 5 نسخ، والنسخة العاملة لا تُحذف.";
+                        }
+                    }
+                }
+                catch (Exception ex) { _status.Text = "تعذّر تحميل نسخ المتصفح: " + ex.Message; }
+            }
+
+            private async Task UseWebReleaseAsync()
+            {
+                var release = _webReleases.SelectedRows.Count == 0 ? null : _webReleases.SelectedRows[0].Tag as Dictionary<string, object>;
+                if (release == null) { _status.Text = "اضغط «تحديث القائمة» ثم اختر نسخة."; return; }
+                var id = Convert.ToString(release.ContainsKey("id") ? release["id"] : "");
+                var version = Convert.ToString(release.ContainsKey("version") ? release["version"] : "");
+                if (!(release.ContainsKey("available") && Convert.ToBoolean(release["available"])))
+                {
+                    _status.Text = "ملفات الإصدار " + version + " لم تعد على الخادم؛ ارفعها من جديد من تبويب «نسخة المتصفح».";
+                    return;
+                }
+                if (Convert.ToString(_webReleases.SelectedRows[0].Cells[0].Value) == "تعمل الآن")
+                {
+                    _status.Text = "الإصدار " + version + " هو الذي يعمل الآن.";
+                    return;
+                }
+                if (MessageBox.Show(this,
+                    "تشغيل نسخة المتصفح " + version + " على خادم المؤسسة؟" + Environment.NewLine + Environment.NewLine +
+                    "ستعرضها المتصفحات بعد تحديث الصفحة. تطبيق Android لا يقبل نسخة أقدم من المثبتة عليه، فإن كانت أقدم يبقى على نسخته الحالية.",
+                    "تشغيل نسخة المتصفح", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+                try
+                {
+                    using (var client = await AdminClientAsync("كلمة مرور لوحة إدارة الخادم لتشغيل نسخة المتصفح"))
+                    {
+                        if (client == null) { _status.Text = "أُلغي التشغيل."; return; }
+                        using (var response = await client.PostAsync("admin/api/web-updates/" + id + "/use",
+                            new StringContent("{}", Encoding.UTF8, "application/json")))
+                        {
+                            var text = await response.Content.ReadAsStringAsync();
+                            if (response.StatusCode == HttpStatusCode.Unauthorized)
+                            {
+                                _adminToken = null;
+                                throw new InvalidOperationException("انتهت جلسة لوحة الخادم؛ حاول مجدداً وأدخل كلمة المرور.");
+                            }
+                            if (!response.IsSuccessStatusCode)
+                            {
+                                var data = new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
+                                throw new InvalidOperationException(data != null && data.ContainsKey("error") ? Convert.ToString(data["error"]) : "فشل الطلب (" + (int)response.StatusCode + ").");
+                            }
+                        }
+                    }
+                    await LoadWebReleasesAsync();
+                    _status.Text = "تعمل الآن نسخة المتصفح " + version + " على خادم المؤسسة. حدّث الصفحة في المتصفح لتحميلها.";
+                }
+                catch (Exception ex) { _status.Text = "تعذّر تشغيل النسخة: " + ex.Message; }
             }
 
             private void AddApkHistoryRow(Dictionary<string, object> release)

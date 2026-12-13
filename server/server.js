@@ -41,6 +41,9 @@ const WEB_RELEASES_FILE = path.join(DATA, 'web-releases.json');
 const ACTIVE_WEB_FILE = path.join(DATA, 'active-web.json');
 const WEB_RELEASES_DIR = path.join(DATA, 'web-releases');
 const WEB_STAGING_DIR = path.join(DATA, 'web-staging');
+// هل ملفات نسخة الويب ما زالت محفوظة على الخادم (index.html موجود في مجلدها)
+const webReleaseStored = (id) => /^[a-f0-9]{32}$/.test(String(id || '')) &&
+  fs.existsSync(path.join(WEB_RELEASES_DIR, String(id), 'index.html'));
 const MAX_WEB_FILES = 800;
 const MAX_WEB_FILE = 32 * 1024 * 1024;
 const MAX_WEB_TOTAL = 180 * 1024 * 1024;
@@ -562,7 +565,22 @@ async function handleAdmin(req, res, pathname) {
   if (!adminUser(req)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
   if (pathname === '/admin/api/web-updates' && req.method === 'GET') {
     const releases = readJson(WEB_RELEASES_FILE, []);
-    return sendJson(res, 200, { ok: true, active: readJson(ACTIVE_WEB_FILE, null), releases: Array.isArray(releases) ? releases : [] });
+    // available: ملفات النسخة ما زالت على الخادم، فيمكن تشغيلها
+    const list = (Array.isArray(releases) ? releases : []).map(({ files, ...release }) => ({
+      ...release, available: webReleaseStored(release.id),
+    }));
+    return sendJson(res, 200, { ok: true, active: readJson(ACTIVE_WEB_FILE, null), releases: list });
+  }
+  // تشغيل نسخة محفوظة يختارها المدير (أحدث أو أقدم من الحالية)
+  const webReleaseUse = /^\/admin\/api\/web-updates\/([a-f0-9]{32})\/use$/.exec(pathname);
+  if (webReleaseUse && req.method === 'POST') {
+    const id = webReleaseUse[1];
+    const history = readJson(WEB_RELEASES_FILE, []);
+    const release = Array.isArray(history) ? history.find((item) => item && item.id === id) : null;
+    if (!release) return sendJson(res, 404, { ok: false, error: 'النسخة غير موجودة في سجل الخادم' });
+    if (!webReleaseStored(id)) return sendJson(res, 410, { ok: false, error: 'ملفات هذه النسخة حُذفت من الخادم؛ ارفعها من جديد' });
+    writeJson(ACTIVE_WEB_FILE, { id, version: release.version, activatedAt: Date.now() });
+    return sendJson(res, 200, { ok: true, active: readJson(ACTIVE_WEB_FILE, null) });
   }
   if (pathname === '/admin/api/web-updates/start' && req.method === 'POST') {
     const body = await readBody(req, 16 * 1024);
@@ -574,9 +592,11 @@ async function handleAdmin(req, res, pathname) {
         !Number.isSafeInteger(totalBytes) || totalBytes < 4 || totalBytes > MAX_WEB_TOTAL) {
       return sendJson(res, 413, { ok: false, error: 'عدد ملفات نسخة الويب أو حجمها يتجاوز الحد المسموح' });
     }
-    const active = readJson(ACTIVE_WEB_FILE, null);
-    if (active && version <= Number(active.version || 0)) {
-      return sendJson(res, 409, { ok: false, error: 'رقم نسخة الويب يجب أن يكون أحدث من النسخة النشطة (' + active.version + ')' });
+    // يُسمح برفع أي إصدار، حتى الأقدم؛ نرفض فقط تكرار إصدار محفوظ بملفاته (يُشغَّل من القائمة بدل رفعه)
+    const stored = readJson(WEB_RELEASES_FILE, []);
+    const duplicate = Array.isArray(stored) && stored.find((item) => item && Number(item.version) === version && webReleaseStored(item.id));
+    if (duplicate) {
+      return sendJson(res, 409, { ok: false, error: 'الإصدار ' + version + ' محفوظ على الخادم؛ اختره من قائمة النسخ المحفوظة وشغّله' });
     }
     const id = crypto.randomBytes(16).toString('hex');
     const stage = path.join(WEB_STAGING_DIR, id);
@@ -657,8 +677,10 @@ async function handleAdmin(req, res, pathname) {
     const history = readJson(WEB_RELEASES_FILE, []);
     const next = [release, ...(Array.isArray(history) ? history.filter((item) => item && item.id !== id) : [])].slice(0, MAX_WEB_RELEASES);
     writeJson(WEB_RELEASES_FILE, next);
+    // نحتفظ بملفات أحدث KEEP_WEB_RELEASES نسخ؛ النسخة النشطة لا تُحذف أبداً
+    const activeId = (readJson(ACTIVE_WEB_FILE, null) || {}).id;
     for (const old of next.slice(KEEP_WEB_RELEASES)) {
-      if (old && /^[a-f0-9]{32}$/.test(String(old.id || '')) && old.id !== id) {
+      if (old && /^[a-f0-9]{32}$/.test(String(old.id || '')) && old.id !== id && old.id !== activeId) {
         fs.rmSync(path.join(WEB_RELEASES_DIR, old.id), { recursive: true, force: true });
       }
     }
