@@ -810,6 +810,29 @@ async function handleAdmin(req, res, pathname) {
     writeJson(USERS_FILE, all);
     return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
   }
+  // إلغاء ربط Firebase: يُفصل UID عن الحساب، وتعود مهامه إلى مفتاح اسم المستخدم حتى لا تضيع
+  // إذا رُبط الحساب لاحقاً بهوية أخرى. بعدها يصدر المدير رمز ربط جديداً.
+  if (pathname === '/admin/api/users/firebase-unlink' && req.method === 'POST') {
+    const body = await readBody(req);
+    const name = String(body.username || '').trim().toLowerCase();
+    const all = users();
+    const rec = all[name];
+    if (!rec) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود' });
+    if (!rec.firebaseUid) return sendJson(res, 409, { ok: false, error: 'الحساب غير مرتبط بهوية Firebase' });
+    const uid = rec.firebaseUid;
+    const tasks = allTasks();
+    if (Array.isArray(tasks[uid])) {
+      if (!Array.isArray(tasks[name]) || tasks[name].length === 0) tasks[name] = tasks[uid];
+      else tasks[`${name}.unlinked-${Date.now()}`] = tasks[uid]; // لا نكتب فوق مهام قديمة؛ نحفظ الاثنتين
+      delete tasks[uid];
+      writeJson(TASKS_FILE, tasks);
+    }
+    delete rec.firebaseUid;
+    delete rec.firebaseLink;
+    all[name] = rec;
+    writeJson(USERS_FILE, all);
+    return sendJson(res, 200, { ok: true, username: name });
+  }
   if (pathname === '/admin/api/users/role' && req.method === 'POST') {
     const body = await readBody(req);
     const name = String(body.username || '').trim().toLowerCase();

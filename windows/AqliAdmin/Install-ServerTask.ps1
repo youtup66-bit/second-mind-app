@@ -103,10 +103,14 @@ if ($normalizedMac) {
         Where-Object { $_.IPAddress -eq $ServerAddress }
     } | Select-Object -First 1
 }
-if (-not $adapter) { throw "لم يعثر Windows على بطاقة الشبكة ذات MAC $AdapterMac." }
+if (-not $adapter) {
+  if ($normalizedMac) { throw "لم يعثر Windows على بطاقة الشبكة ذات MAC $AdapterMac." }
+  throw "لم يعثر Windows على بطاقة شبكة متصلة تحمل العنوان $ServerAddress."
+}
 $ipInterface = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop
-if ($ipInterface.Dhcp -ne 'Enabled') {
-  throw 'بطاقة الشبكة المختارة ليست على DHCP. فعّل DHCP في Windows يدويًا؛ التطبيق لا يغير إعداد البطاقة.'
+# العنوان الثابت (Static) هو الأنسب للخادم. مع DHCP قد يتغير العنوان فتتوقف الشهادة عن مطابقته.
+if ($ipInterface.Dhcp -eq 'Enabled') {
+  Write-Warning "البطاقة على DHCP: احجز العنوان $ServerAddress لهذا الكمبيوتر في الراوتر، أو اضبطه Static من صفحة الشبكة، حتى لا يتغير وتتوقف الشهادة عن مطابقته."
 }
 $assignedAddress = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
   Where-Object { $_.IPAddress -eq $ServerAddress } | Select-Object -First 1
@@ -153,8 +157,9 @@ $pfxPassword = if ($FromApp) {
   Read-Host 'أدخل كلمة مرور ملف PFX' -AsSecureString
 }
 if ($FromApp) { $setupInput.pfxPassword = $null }
-if (-not $pfxPassword -or $pfxPassword.Length -lt 12) {
-  throw 'كلمة مرور PFX غير صالحة؛ استخدم كلمة مرور من 12 حرفاً على الأقل.'
+# شرط الطول (12 حرفاً) يخص الشهادة الجديدة فقط؛ الشهادة الموجودة تُفتح بكلمة مرورها الأصلية أياً كان طولها
+if (-not $pfxPassword -or $pfxPassword.Length -eq 0) {
+  throw 'أدخل كلمة مرور ملف PFX.'
 }
 $certificateNeedsCreation = -not (Test-Path -LiteralPath $pfxPath -PathType Leaf)
 if (-not $certificateNeedsCreation) {
@@ -184,30 +189,42 @@ if (-not $certificateNeedsCreation) {
   $sanText = if ($sanExtension) { $sanExtension.Format($false) } else { '' }
   $addressPattern = '(?<![0-9.])' + [regex]::Escape($ServerAddress) + '(?![0-9.])'
   $dnsNamePattern = '(?i)(?<![A-Za-z0-9.-])' + [regex]::Escape($DnsName) + '(?![A-Za-z0-9.-])'
+  $reissueReasons = @()
   if ($sanText -notmatch $addressPattern -or $sanText -notmatch $dnsNamePattern) {
-    if ($FromApp) {
-      if (-not $setupInput.confirmReissue) { throw 'أُلغي الإعداد للمحافظة على الشهادة الحالية.' }
-    } else {
-      $answer = Read-Host "الشهادة الحالية لا تطابق $ServerAddress و$DnsName. إعادة إصدارها ستتطلب تثبيت الشهادة الجديدة على كل الأجهزة. اكتب نعم للمتابعة"
-      if ($answer -ne 'نعم') { throw 'أُلغي الإعداد للمحافظة على الشهادة الحالية.' }
-    }
-    $certificateNeedsCreation = $true
+    $reissueReasons += "الشهادة الحالية صادرة لغير العنوان $ServerAddress أو الاسم $DnsName (المسجّل فيها: $sanText)."
   }
   $caCertificate = if (Test-Path -LiteralPath $cerPath -PathType Leaf) {
     New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
   } else { $null }
-  $hasTrustedCa = Test-CertificateSignedByAuthority $certificate $caCertificate
-  if (-not $hasTrustedCa) {
+  if (-not (Test-CertificateSignedByAuthority $certificate $caCertificate)) {
+    $reissueReasons += 'ملف الثقة aqli-ca.cer غير موجود أو ليس جهة CA التي وقّعت الشهادة.'
+  }
+  if ($reissueReasons.Count -gt 0) {
     if ($FromApp) {
-      if (-not $setupInput.confirmReissue) { throw 'أُلغي الإعداد للمحافظة على الشهادة الحالية.' }
+      # لا نعيد الإصدار دون موافقة صريحة: نُرجع السبب للتطبيق برمز 3 ليسأل المدير
+      if (-not $setupInput.confirmReissue) {
+        foreach ($reason in $reissueReasons) { Write-Output "AQLI_REISSUE_REQUIRED: $reason" }
+        exit 3
+      }
     } else {
-      $answer = Read-Host 'ملف الثقة الحالي ليس CA صالحة للأجهزة. إعادة الإصدار ستتطلب تثبيت الشهادة العامة الجديدة على الهاتف. اكتب نعم للمتابعة'
+      $answer = Read-Host (($reissueReasons -join ' ') + ' إعادة الإصدار ستتطلب تثبيت ملف CA الجديد على كل الأجهزة. اكتب نعم للمتابعة')
       if ($answer -ne 'نعم') { throw 'أُلغي الإعداد للمحافظة على الشهادة الحالية.' }
     }
     $certificateNeedsCreation = $true
   }
 }
 if ($certificateNeedsCreation) {
+  if ($pfxPassword.Length -lt 12) {
+    throw 'لإصدار شهادة جديدة استخدم كلمة مرور PFX من 12 حرفاً على الأقل.'
+  }
+  # نحفظ الشهادة الحالية قبل الاستبدال حتى يمكن الرجوع إليها
+  $existingCertFiles = @($pfxPath, $cerPath) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+  if ($existingCertFiles.Count -gt 0) {
+    $certBackup = Join-Path (Split-Path -Parent $pfxPath) ('backup-' + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
+    New-Item -ItemType Directory -Force -Path $certBackup | Out-Null
+    $existingCertFiles | ForEach-Object { Copy-Item -LiteralPath $_ -Destination $certBackup -Force }
+    Write-Output "نُسخت الشهادة السابقة إلى: $certBackup"
+  }
   & (Join-Path $Root 'server\make-cert.ps1') -Ip $ServerAddress -DnsName $DnsName -Password $pfxPassword -Force
 }
 $pfxData = Get-PfxData -FilePath $pfxPath -Password $pfxPassword

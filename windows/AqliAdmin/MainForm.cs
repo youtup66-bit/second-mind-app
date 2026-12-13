@@ -48,6 +48,7 @@ namespace AqliAdmin
         private Label _updateStatus;
         private TreeView _structureTree;
         private DataGridView _usersGrid;
+        private Button _firebaseLinkButton;
         private TextBox _accountUsername;
         private TextBox _accountName;
         private TextBox _accountNode;
@@ -682,8 +683,11 @@ namespace AqliAdmin
 
             private bool ValidateInput()
             {
-                if (String.IsNullOrWhiteSpace(_pfxPassword.Text) || _pfxPassword.Text.Length < 12)
-                    return ShowValidationError("كلمة مرور PFX يجب أن تتكون من 12 حرفاً على الأقل.");
+                if (String.IsNullOrEmpty(_pfxPassword.Text))
+                    return ShowValidationError("أدخل كلمة مرور ملف PFX.");
+                // شهادة جديدة تحتاج 12 حرفاً؛ الموجودة تُفتح بكلمة مرورها الأصلية ويتحقق السكربت منها
+                if (_requiresPfxConfirmation && _pfxPassword.Text.Length < 12)
+                    return ShowValidationError("لإنشاء شهادة جديدة، كلمة مرور PFX يجب أن تتكون من 12 حرفاً على الأقل.");
                 if (_requiresPfxConfirmation && _pfxPassword.Text != _pfxPasswordConfirmation.Text)
                     return ShowValidationError("تأكيد كلمة مرور PFX غير مطابق.");
                 if (String.IsNullOrWhiteSpace(_dataPath.Text))
@@ -788,7 +792,8 @@ namespace AqliAdmin
 
             public override string ToString()
             {
-                return Adapter.Name + " (" + Adapter.NetworkInterfaceType + ")";
+                return Adapter.Name + " (" + Adapter.NetworkInterfaceType + ")" +
+                    (Adapter.OperationalStatus == OperationalStatus.Up ? "" : " — غير متصلة");
             }
         }
 
@@ -914,9 +919,8 @@ namespace AqliAdmin
 
         private void ShowAppUpdates()
         {
-            var root = ResolveProjectRoot(this);
-            if (root == null) return;
-            var updatesView = new AppUpdatesDialog(root)
+            // صفحة التحديثات تعمل على المجلد الذي يختاره المدير؛ مجلد المشروع اختياري (لعرض رقم الإصدار الحالي فقط)
+            var updatesView = new AppUpdatesDialog(FindProjectRoot())
             {
                 TopLevel = false,
                 FormBorderStyle = FormBorderStyle.None,
@@ -1475,6 +1479,7 @@ namespace AqliAdmin
 
             private string GetCurrentWebVersion()
             {
+                if (String.IsNullOrEmpty(_root)) return "غير معروف";
                 try
                 {
                     var source = File.ReadAllText(Path.Combine(_root, "sw.js"));
@@ -2189,16 +2194,21 @@ namespace AqliAdmin
             NetworkAdapterOption defaultAdapter = null;
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (adapter.OperationalStatus != OperationalStatus.Up ||
-                    adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                if (adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
                     adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+                    continue;
+                // البطاقات غير المتصلة تظهر أيضاً (Ethernet وWi-Fi فقط) ليمكن إعادتها إلى DHCP
+                if (adapter.OperationalStatus != OperationalStatus.Up &&
+                    adapter.NetworkInterfaceType != NetworkInterfaceType.Ethernet &&
+                    adapter.NetworkInterfaceType != NetworkInterfaceType.Wireless80211)
                     continue;
 
                 var option = new NetworkAdapterOption(adapter);
                 _networkAdapter.Items.Add(option);
                 if (preferredAdapterId == adapter.Id)
                     _networkAdapter.SelectedItem = option;
-                if (defaultAdapter == null && adapter.GetIPProperties().GatewayAddresses.Count > 0)
+                if (defaultAdapter == null && adapter.OperationalStatus == OperationalStatus.Up &&
+                    adapter.GetIPProperties().GatewayAddresses.Count > 0)
                     defaultAdapter = option;
             }
             if (_networkAdapter.SelectedIndex < 0 && defaultAdapter != null)
@@ -2231,7 +2241,9 @@ namespace AqliAdmin
             var adapter = option.Adapter;
             _selectedAdapterId = adapter.Id;
             var properties = adapter.GetIPProperties();
-            var ipv4 = properties.GetIPv4Properties();
+            IPv4InterfaceProperties ipv4 = null;
+            try { ipv4 = properties.GetIPv4Properties(); }
+            catch (NetworkInformationException) { /* بطاقة بلا IPv4 مفعّل */ }
             _selectedAdapterIndex = ipv4 == null ? -1 : ipv4.Index;
             _selectedAdapterUsesDhcp = ipv4 == null || ipv4.IsDhcpEnabled;
             _ipAssignmentMode.SelectedIndex = _selectedAdapterUsesDhcp ? 0 : 1;
@@ -2348,6 +2360,7 @@ namespace AqliAdmin
             }
 
             var resultPath = Path.Combine(Path.GetTempPath(), "AqliNetwork-" + Guid.NewGuid().ToString("N") + ".txt");
+            string resultMessage = null;
             var arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
                 "\" -InterfaceIndex " + _selectedAdapterIndex + " -Mode " + (useDhcp ? "Dhcp" : "Static") +
                 " -ResultFile \"" + resultPath + "\"";
@@ -2378,13 +2391,14 @@ namespace AqliAdmin
                         throw new InvalidOperationException(String.IsNullOrEmpty(result)
                             ? "فشل تطبيق إعداد الشبكة. رمز الخروج: " + process.ExitCode
                             : result);
+                    resultMessage = result.StartsWith("OK:", StringComparison.Ordinal) ? result.Substring(3).Trim() : null;
                 }
 
                 await Task.Delay(1500);
                 RefreshNetworkAdapters();
-                _networkApplyStatus.Text = useDhcp
+                _networkApplyStatus.Text = resultMessage ?? (useDhcp
                     ? "تم تفعيل DHCP وتحديث عرض البطاقة."
-                    : "تم تطبيق إعداد Static على بطاقة Windows.";
+                    : "تم تطبيق إعداد Static على بطاقة Windows.");
             }
             catch (Exception ex)
             {
@@ -2623,7 +2637,7 @@ namespace AqliAdmin
             var hasPfx = File.Exists(pfxPath);
 
             if (MessageBox.Show(this,
-                "سيتحقق الإعداد من شهادة HTTPS. إذا كانت قديمة أو غير صالحة فسيعيد إصدارها، وعندها يجب تثبيت شهادة CA العامة الجديدة على الهاتف. لن يُنقل ملف PFX أو مفتاح خاص.",
+                "سيتحقق الإعداد من شهادة HTTPS الحالية. إذا لم تطابق عنوان الخادم أو اسم DNS فسيسألك قبل إعادة إصدارها، ولن يستبدلها دون موافقتك. لن يُنقل ملف PFX أو مفتاح خاص.",
                 "إعداد شهادة HTTPS", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                 return;
 
@@ -2665,57 +2679,47 @@ namespace AqliAdmin
                 File.WriteAllText(SettingsFilePath("http-port.txt"), httpPort.ToString());
                 File.WriteAllText(SettingsFilePath("https-port.txt"), httpsPort.ToString());
 
-                var input = new Dictionary<string, object>
+                // مسار ينتهي بـ \ (جذر قرص) يفسد علامة الاقتباس التالية في سطر الأوامر، فنضاعف الشرطة
+                var rootArgument = root.EndsWith("\\", StringComparison.Ordinal) ? root + "\\" : root;
+                var arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
+                    "\" -FromApp -Root \"" + rootArgument + "\" -ServerAddress \"" + address + "\" -AdapterMac \"" +
+                    _serverMacAddress.Text.Trim() + "\" -DnsName \"" + dnsName +
+                    "\" -HttpPort " + httpPort + " -HttpsPort " + httpsPort;
+                _loginStatus.Text = "جارٍ إعداد الخادم والتحقق من شهادة HTTPS...";
+                if (_networkSettingsDialog != null) _networkSettingsDialog.UseWaitCursor = true;
+
+                // المحاولة الأولى لا تسمح بإعادة إصدار الشهادة؛ إن احتاجها السكربت يتوقف (رمز 3) ونسأل المدير
+                var run = await RunInstallScriptAsync(arguments, pfxPassword, dataPath, adminPassword, false);
+                if (run.Item1 == ReissueRequiredExitCode)
                 {
-                    { "pfxPassword", pfxPassword },
-                    { "dataPath", dataPath },
-                    { "adminPassword", adminPassword },
-                    { "confirmReissue", true }
-                };
+                    if (_networkSettingsDialog != null) _networkSettingsDialog.UseWaitCursor = false;
+                    var question = "الشهادة الحالية لا تصلح لهذا الإعداد:" + Environment.NewLine + run.Item2 +
+                        Environment.NewLine + Environment.NewLine +
+                        "إعادة الإصدار تنشئ شهادة وملف CA جديدين، ويجب تثبيت ملف CA الجديد على كل الهواتف. " +
+                        "ستُحفظ نسخة من الشهادة الحالية في server\\certs\\backup-<التاريخ> قبل الاستبدال." +
+                        Environment.NewLine + Environment.NewLine +
+                        "إن كان عنوان IP قد تغيّر بعد الفورمات، فالأفضل إعادة الكمبيوتر إلى العنوان السابق بدل إعادة الإصدار." +
+                        Environment.NewLine + "هل تريد إعادة إصدار الشهادة؟";
+                    if (MessageBox.Show(_networkSettingsDialog, question, "الشهادة تحتاج إعادة إصدار",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    {
+                        _loginStatus.Text = "أُلغي إعداد الخادم؛ الشهادة الحالية لم تتغير.";
+                        return;
+                    }
+                    if (_networkSettingsDialog != null) _networkSettingsDialog.UseWaitCursor = true;
+                    _loginStatus.Text = "جارٍ إعادة إصدار شهادة HTTPS وإكمال الإعداد...";
+                    run = await RunInstallScriptAsync(arguments, pfxPassword, dataPath, adminPassword, true);
+                }
                 pfxPassword = null;
                 adminPassword = null;
-                var inputJson = Convert.ToBase64String(Encoding.UTF8.GetBytes(_json.Serialize(input)));
-                input["pfxPassword"] = null;
-                input["adminPassword"] = null;
-
-                var processInfo = new ProcessStartInfo
+                var output = run.Item2;
+                var error = run.Item3;
+                if (run.Item1 != 0)
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
-                        "\" -FromApp -ServerAddress \"" + address + "\" -AdapterMac \"" +
-                        _serverMacAddress.Text.Trim() + "\" -DnsName \"" + dnsName +
-                        "\" -HttpPort " + httpPort + " -HttpsPort " + httpsPort,
-                    WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
-                };
-                _loginStatus.Text = "جارٍ إعداد الخادم وإصدار شهادة HTTPS...";
-                if (_networkSettingsDialog != null) _networkSettingsDialog.UseWaitCursor = true;
-                string output;
-                string error;
-                using (var process = new Process { StartInfo = processInfo })
-                {
-                    process.Start();
-                    var outputTask = process.StandardOutput.ReadToEndAsync();
-                    var errorTask = process.StandardError.ReadToEndAsync();
-                    process.StandardInput.WriteLine(inputJson);
-                    process.StandardInput.Close();
-                    inputJson = null;
-                    await Task.Run(() => process.WaitForExit());
-                    output = await outputTask;
-                    error = await errorTask;
-                    if (process.ExitCode != 0)
-                    {
-                        var details = String.IsNullOrWhiteSpace(error) ? output : error;
-                        throw new InvalidOperationException(String.IsNullOrWhiteSpace(details)
-                            ? "فشل إعداد الخادم دون إرجاع تفاصيل."
-                            : details.Trim());
-                    }
+                    var details = String.IsNullOrWhiteSpace(error) ? output : error;
+                    throw new InvalidOperationException(String.IsNullOrWhiteSpace(details)
+                        ? "فشل إعداد الخادم دون إرجاع تفاصيل."
+                        : details.Trim());
                 }
                 _loginStatus.Text = "اكتمل إعداد الخادم.";
                 var setupDetails = String.IsNullOrWhiteSpace(output) ? "" : output.Trim() + "\r\n\r\n";
@@ -2735,6 +2739,63 @@ namespace AqliAdmin
             finally
             {
                 if (_networkSettingsDialog != null) _networkSettingsDialog.UseWaitCursor = false;
+            }
+        }
+
+        // يطابق exit 3 في Install-ServerTask.ps1 عندما تحتاج الشهادة إعادة إصدار ولم يوافق المدير بعد
+        private const int ReissueRequiredExitCode = 3;
+        private const string ReissueMarker = "AQLI_REISSUE_REQUIRED:";
+
+        // يشغّل سكربت الإعداد ويمرّر الأسرار عبر stdin فقط. يُرجع (رمز الخروج، المخرجات، الأخطاء)؛
+        // عند الرمز 3 تكون المخرجات سبب الحاجة إلى إعادة إصدار الشهادة.
+        private async Task<Tuple<int, string, string>> RunInstallScriptAsync(string arguments,
+            string pfxPassword, string dataPath, string adminPassword, bool confirmReissue)
+        {
+            var input = new Dictionary<string, object>
+            {
+                { "pfxPassword", pfxPassword },
+                { "dataPath", dataPath },
+                { "adminPassword", adminPassword },
+                { "confirmReissue", confirmReissue }
+            };
+            var inputJson = Convert.ToBase64String(Encoding.UTF8.GetBytes(_json.Serialize(input)));
+            input.Clear();
+            var processInfo = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = arguments,
+                WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            using (var process = new Process { StartInfo = processInfo })
+            {
+                process.Start();
+                var outputTask = process.StandardOutput.ReadToEndAsync();
+                var errorTask = process.StandardError.ReadToEndAsync();
+                process.StandardInput.WriteLine(inputJson);
+                process.StandardInput.Close();
+                inputJson = null;
+                await Task.Run(() => process.WaitForExit());
+                var output = await outputTask;
+                var error = await errorTask;
+                if (process.ExitCode == ReissueRequiredExitCode)
+                {
+                    var reasons = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(line => line.StartsWith(ReissueMarker, StringComparison.Ordinal))
+                        .Select(line => line.Substring(ReissueMarker.Length).Trim())
+                        .ToArray();
+                    // رمز 3 دون العلامة يعني خطأً آخر، فلا نعامله كطلب إعادة إصدار
+                    if (reasons.Length > 0)
+                        return Tuple.Create(ReissueRequiredExitCode, String.Join(Environment.NewLine, reasons), error);
+                    return Tuple.Create(1, output, error);
+                }
+                return Tuple.Create(process.ExitCode, output, error);
             }
         }
 
@@ -2974,8 +3035,15 @@ namespace AqliAdmin
             update.Click += async (s, e) => await UpdateAccountAsync();
             var refresh = new Button { Text = "تحديث القائمة", Dock = DockStyle.Fill };
             refresh.Click += async (s, e) => await LoadUsersAsync();
+            // زر واحد يتغير حسب الحساب المحدد: إصدار رمز ربط، أو إلغاء الربط إن كان مرتبطاً
             var linkFirebase = new Button { Text = "إصدار رمز ربط Firebase", Dock = DockStyle.Fill };
-            linkFirebase.Click += async (s, e) => await IssueFirebaseLinkCodeAsync();
+            linkFirebase.Click += async (s, e) =>
+            {
+                var selected = _usersGrid.CurrentRow == null ? null : _usersGrid.CurrentRow.Tag as Dictionary<string, object>;
+                if (selected != null && Truth(selected, "firebaseLinked")) await UnlinkFirebaseAsync();
+                else await IssueFirebaseLinkCodeAsync();
+            };
+            _firebaseLinkButton = linkFirebase;
             editor.Controls.Add(create, 0, 2);
             editor.Controls.Add(update, 1, 2);
             editor.Controls.Add(refresh, 2, 2);
@@ -3371,6 +3439,30 @@ namespace AqliAdmin
             var role = StringValue(user, "role");
             _accountRole.SelectedItem = role;
             if (_accountRole.SelectedIndex < 0) _accountRole.SelectedIndex = 3;
+            if (_firebaseLinkButton != null)
+                _firebaseLinkButton.Text = Truth(user, "firebaseLinked") ? "إلغاء ربط Firebase" : "إصدار رمز ربط Firebase";
+        }
+
+        private async Task UnlinkFirebaseAsync()
+        {
+            if (_usersGrid.CurrentRow == null) { _accountStatus.Text = "اختر حساباً من القائمة أولاً."; return; }
+            var user = _usersGrid.CurrentRow.Tag as Dictionary<string, object>;
+            if (user == null) return;
+            var username = StringValue(user, "username");
+            if (MessageBox.Show(this,
+                "سيُفصل الحساب " + username + " عن هوية Firebase الحالية، ولن يستطيع صاحبه الوصول إلى الخادم حتى يُربط من جديد." +
+                Environment.NewLine + "تبقى مهامه محفوظة على الخادم. بعد الإلغاء أصدر رمز ربط جديداً." +
+                Environment.NewLine + Environment.NewLine + "هل تريد إلغاء الربط؟",
+                "إلغاء ربط Firebase", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            try
+            {
+                await ApiAsync("/admin/api/users/firebase-unlink", HttpMethod.Post,
+                    new Dictionary<string, object> { { "username", username } }, true);
+                await LoadUsersAsync();
+                _accountStatus.Text = "أُلغي ربط Firebase للحساب " + username + ". أصدر رمز ربط جديداً عند الحاجة.";
+            }
+            catch (Exception ex) { _accountStatus.Text = ex.Message; }
         }
 
         private async Task CreateAccountAsync()

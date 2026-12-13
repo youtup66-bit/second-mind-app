@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
   [ValidateRange(1, 2147483647)]
@@ -38,9 +38,10 @@ function ConvertTo-IPv4Number([Net.IPAddress]$Address) {
 }
 
 function Invoke-Netsh([string[]]$Arguments) {
-  & $script:netsh @Arguments | Out-Null
+  # نحتفظ بنص netsh لأنه يشرح سبب الفشل (مثل بطاقة غير موجودة أو إعداد مرفوض)
+  $output = (& $script:netsh @Arguments 2>&1 | Out-String).Trim()
   if ($LASTEXITCODE -ne 0) {
-    throw "netsh failed with exit code $LASTEXITCODE."
+    throw "رفض Windows تغيير إعداد البطاقة (netsh $LASTEXITCODE): $output"
   }
 }
 
@@ -48,7 +49,7 @@ try {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = New-Object Security.Principal.WindowsPrincipal($identity)
   if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Administrator approval is required to change this network adapter.'
+    throw 'تغيير إعداد بطاقة الشبكة يحتاج موافقة مسؤول Windows.'
   }
 
   $adapter = Get-NetAdapter -InterfaceIndex $InterfaceIndex -ErrorAction Stop
@@ -58,8 +59,22 @@ try {
   }
 
   if ($Mode -eq 'Dhcp') {
-    Invoke-Netsh @('interface', 'ipv4', 'set', 'address', ("name=" + $adapter.Name), 'source=dhcp')
-    Invoke-Netsh @('interface', 'ipv4', 'set', 'dnsservers', ("name=" + $adapter.Name), 'source=dhcp')
+    # نستخدم أوامر NetTCPIP بدل netsh: netsh يفشل إذا كان DHCP مفعّلاً أصلاً على العنوان،
+    # ويترك البوابة الثابتة القديمة أحياناً
+    $ipInterface = Get-NetIPInterface -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -ErrorAction Stop
+    if ($ipInterface.Dhcp -ne 'Enabled') {
+      Get-NetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.PrefixOrigin -eq 'Manual' } |
+        Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
+      Get-NetRoute -InterfaceIndex $InterfaceIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Remove-NetRoute -Confirm:$false -ErrorAction Stop
+      Set-NetIPInterface -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
+    }
+    Set-DnsClientServerAddress -InterfaceIndex $InterfaceIndex -ResetServerAddresses -ErrorAction Stop
+    if ($adapter.Status -ne 'Up') {
+      [IO.File]::WriteAllText($ResultFile, 'OK: فُعّل DHCP، والبطاقة غير متصلة الآن؛ ستأخذ عنواناً عند اتصالها.', (New-Object Text.UTF8Encoding($false)))
+      exit 0
+    }
   } else {
     if (-not (Test-IPv4 $IPv4Address) -or -not (Test-IPv4 $SubnetMask) -or
         -not (Test-IPv4 $Gateway) -or $PrefixLength -lt 1 -or $PrefixLength -gt 30) {
