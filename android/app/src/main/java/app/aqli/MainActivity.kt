@@ -4,9 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -18,6 +21,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 
 // الغلاف: يفتح التطبيق (الموقع) داخل متصفح مدمج يملك أذوناته، ويتولى نافذة اختيار الصور والمشاركة
 class MainActivity : ComponentActivity() {
@@ -29,6 +33,9 @@ class MainActivity : ComponentActivity() {
         const val HOST = "appassets.androidplatform.net"
         // الروابط العامة (الدعوات) تُفتح داخل التطبيق أيضاً
         const val PUBLIC_HOST = "youtup66-bit.github.io"
+        // البصمة (أو وجه/قزحية) مع رمز قفل الهاتف بديلاً؛ هذا الجمع مدعوم من أندرويد 11 (minSdk 30)
+        const val UNLOCK_AUTH = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
 
     private lateinit var web: WebView
@@ -73,6 +80,34 @@ class MainActivity : ComponentActivity() {
         fun checkApkUpdate(serverOrigin: String) {
             apkUpdater.check(serverOrigin)
         }
+
+        // الدخول بالبصمة: قفل محلي للتطبيق (الجلسة والبيانات محفوظة على الجهاز، فلا يحتاج إنترنت).
+        // إن تعذّرت البصمة يقبل رمز قفل الهاتف (PIN أو النمط). النتيجة تصل إلى window.__aqliBio(id, ok, msg)
+        @JavascriptInterface
+        fun biometricAvailable(): Boolean =
+            getSystemService(BiometricManager::class.java)?.canAuthenticate(UNLOCK_AUTH) == BiometricManager.BIOMETRIC_SUCCESS
+
+        @JavascriptInterface
+        fun biometricUnlock(id: String) {
+            runOnUiThread { showUnlockPrompt(id) }
+        }
+    }
+
+    private fun showUnlockPrompt(id: String) {
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle("الدخول إلى عقلي الثاني")
+            .setSubtitle("المس مستشعر البصمة، أو استخدم رمز قفل الهاتف")
+            .setAllowedAuthenticators(UNLOCK_AUTH)
+            .build()
+        prompt.authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = sendUnlock(id, true, "")
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = sendUnlock(id, false, errString.toString())
+        })
+    }
+
+    private fun sendUnlock(id: String, ok: Boolean, message: String) {
+        val js = "window.__aqliBio && window.__aqliBio(${JSONObject.quote(id)}, $ok, ${JSONObject.quote(message)})"
+        web.post { web.evaluateJavascript(js, null) }
     }
 
     // جسر بسيط يقرأه التطبيق: هل توجد صورة مشاركة؟ ويأخذها مرة واحدة

@@ -282,7 +282,7 @@ async function renderLogin(root, err, firebaseAvailable = true) {
       }));
     });
   }
-  root.querySelector('#li-bio')?.addEventListener('click', () => setMsg(root.querySelector('#li-msg'), 'الدخول بالبصمة يُفعَّل مع الحاسوب المركزي.'));
+  root.querySelector('#li-bio')?.addEventListener('click', () => setMsg(root.querySelector('#li-msg'), 'سجّل الدخول هنا مرة واحدة وأنت متصل بالإنترنت؛ بعدها يصبح الدخول العادي بالبصمة في تطبيق الهاتف دون إنترنت.', true));
   // حقل مفتاح Gemini للمدير فقط: لا يظهر إلا بعد أن يتأكد الخادم أن الحساب مدير (لا يُعرض لأي موظف)
   root.querySelector('#li-act')?.addEventListener('click', () => renderJoin(root, new URLSearchParams()));
   const liUser = root.querySelector('#li-user');

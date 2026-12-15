@@ -247,6 +247,8 @@ window.addEventListener('sm:setting', (e) => {
 window.addEventListener('hashchange', navigate);
 // وصلنا هنا = حُمّلت كل الملفات؛ فحص الإقلاع لا ينتظر الشاشة الأولى (قد تنتظر الإنترنت)
 window.__appReady = true;
+// الدخول العادي بالبصمة داخل تطبيق الهاتف (بعد أول دخول بالإنترنت)
+import('./app-lock.js').then((m) => m.lockIfNeeded()).catch(() => {});
 loadCategories().catch(() => {}).then(navigate);
 
 // ---- التذكيرات: نفحصها عند الفتح وكل نصف دقيقة ----

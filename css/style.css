@@ -1483,3 +1483,12 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 .size-pick__card { background: var(--card, #151b2e); color: var(--text, #e8ecf7); border-radius: 14px; padding: 16px; display: grid; gap: 8px; min-width: 220px; }
 .size-pick__card button { padding: 10px; border-radius: 10px; border: 0; background: var(--accent, #7c5cff); color: #fff; font-size: 15px; }
 .size-pick__card button[data-s="cancel"] { background: #555; }
+
+/* ---- الدخول بالبصمة: قفل التطبيق داخل تطبيق الهاتف ---- */
+.app-lock {
+  position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 18px; padding: 24px; overflow: hidden;
+  background: radial-gradient(120% 60% at 50% 0%, #0f3d2c 0%, #071a14 45%, #04100c 100%);
+}
+.app-lock .btn { width: min(320px, 100%); }
+.app-lock__msg { max-width: 320px; text-align: center; min-height: 1.4em; }
