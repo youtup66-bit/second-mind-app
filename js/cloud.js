@@ -25,19 +25,20 @@ export function parseFirebaseConfig(text) {
 }
 
 import { ORG_DEFAULT_TEXT } from './org-default.js';
-import { lanOn, lanToken, lanLogin, lanLogout, lanMe, setFirebaseTokenProvider } from './lan.js';
+import { lanOn, ensureLanSession, lanLogin, lanLogout, lanMe, setFirebaseTokenProvider } from './lan.js';
 
 // ---- وضع الشبكة الداخلية: الجلسة من خادم المؤسسة لا من Firebase ----
 // نُعيد للتطبيق الشكل نفسه الذي يتوقعه (member.role = manager | employee)، والدور الداخلي في title
 async function lanSession() {
-  const idToken = await firebaseIdToken().catch(() => '');
-  const legacyToken = idToken ? '' : await lanToken().catch(() => '');
-  if (!idToken && !legacyToken) { cacheRole(null); await setSettingsAccount(null); return null; }
+  // جلسة الخادم المحفوظة أولاً (تعمل دون إنترنت)؛ إن لم توجد نبادل هوية Firebase بجلسة (تحتاج الإنترنت)
+  const token = await ensureLanSession().catch(() => '');
+  if (!token) { cacheRole(null); await setSettingsAccount(null); return null; }
+  const viaFirebase = Boolean(await getSetting('lanTokenUid', ''));
   let me;
   try { me = await lanMe(); }
   catch (err) {
-    // انقطاع الشبكة لا يمسح شيئاً؛ نمسح اسم المستخدم فقط إذا رفض الخادم الهوية
-    if (idToken && err && err.code === 'auth') await deleteSetting('lanUser');
+    // انقطاع الشبكة لا يمسح شيئاً؛ نمسح اسم المستخدم فقط إذا رفض الخادم هوية Firebase
+    if (viaFirebase && err && err.code === 'auth') await deleteSetting('lanUser');
     cacheRole(null);
     await setSettingsAccount(null);
     return null;
@@ -213,7 +214,8 @@ export async function signInWithFirebase(username, password) {
   await run(() => A.setPersistence(auth, A.browserLocalPersistence));
   const email = String(username || '').includes('@') ? String(username).trim() : toEmail(username);
   await run(() => A.signInWithEmailAndPassword(auth, email, password));
-  await deleteSetting('lanUser');
+  // هوية جديدة: جلسة الخادم السابقة (إن وُجدت) لحساب آخر، فنلغيها ونبادل الجديدة عند أول طلب
+  await lanLogout().catch(() => {});
   cacheRole(null);
   await setSettingsAccount(null);
   const user = auth.currentUser;

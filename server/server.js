@@ -95,23 +95,51 @@ function checkPassword(password, rec) {
 }
 
 // ---------- الجلسات والقفل ----------
-const sessions = new Map(); // token -> { user, exp }
+// الجلسات محفوظة على القرص (لا تضيع عند إعادة تشغيل الخادم)، ومفتاحها بصمة SHA-256 للرمز لا الرمز نفسه،
+// فتسرّب الملف لا يكشف رموزاً صالحة. الجلسة { user, uid, exp }: uid فارغ لجلسة كلمة المرور القديمة،
+// ومعرّف Firebase لجلسة بُودلت برمز Firebase (تبقى صالحة دون إنترنت حتى تنتهي).
+const SESSIONS_FILE = path.join(DATA, 'sessions.json');
+const MAX_SESSIONS_PER_USER = 10;
+const tokenKey = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const sessions = new Map(Object.entries(readJson(SESSIONS_FILE, {})).filter(([, s]) => s && s.exp > Date.now()));
 const failures = new Map(); // اسم المستخدم -> { n, until }
 
-function newSession(user) {
+function saveSessions() {
+  try { writeJson(SESSIONS_FILE, Object.fromEntries(sessions)); }
+  catch (err) { console.error('تعذّر حفظ الجلسات:', err.message); }
+}
+function newSession(user, uid = '') {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, { user, exp: Date.now() + SESSION_MS });
-  return token;
+  const now = Date.now();
+  for (const [k, s] of sessions) if (s.exp < now) sessions.delete(k);
+  // نُبقي أحدث الجلسات فقط لكل حساب (هاتف وحاسوب ومتصفح...) حتى لا يكبر الملف بلا حد
+  const mine = [...sessions].filter(([, s]) => s.user === user).sort((a, b) => a[1].created - b[1].created);
+  while (mine.length >= MAX_SESSIONS_PER_USER) sessions.delete(mine.shift()[0]);
+  sessions.set(tokenKey(token), { user, uid, created: now, exp: now + SESSION_MS });
+  saveSessions();
+  return { token, exp: now + SESSION_MS };
+}
+function dropSessions(match) {
+  let changed = false;
+  for (const [k, s] of sessions) if (match(s)) { sessions.delete(k); changed = true; }
+  if (changed) saveSessions();
 }
 async function userFromAuth(req) {
   const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
   if (!m) return null;
   const token = m[1];
   if (/^[0-9a-f]{64}$/.test(token)) {
-    const s = sessions.get(token);
-    if (!s || s.exp < Date.now()) { sessions.delete(token); return null; }
+    const key = tokenKey(token);
+    const s = sessions.get(key);
+    if (!s || s.exp < Date.now()) { if (s) { sessions.delete(key); saveSessions(); } return null; }
     const rec = users()[s.user];
-    return rec && !rec.disabled && !rec.firebaseUid ? { username: s.user, uid: '' } : null;
+    if (!rec) return null;
+    // جلسة Firebase تبقى صالحة ما دام الحساب مرتبطاً بالهوية نفسها؛ إلغاء الربط يُبطلها فوراً
+    if (s.uid) {
+      if (rec.firebaseUid !== s.uid) return null;
+      return rec.disabled ? { disabled: true, uid: s.uid } : { username: s.user, uid: s.uid };
+    }
+    return !rec.disabled && !rec.firebaseUid ? { username: s.user, uid: '' } : null;
   }
   let uid;
   try { uid = await verifyFirebaseToken(firebaseBearer(req)); } catch { return null; }
@@ -326,7 +354,29 @@ async function handleApi(req, res, pathname) {
     delete rec.firebaseLink;
     all[name] = rec;
     writeJson(USERS_FILE, all);
-    return sendJson(res, 200, { ok: true, user: name, uid });
+    // الربط ينجح بالإنترنت، فنعطي جلسة الخادم مباشرة ليستمر العمل لاحقاً دون إنترنت
+    const linked = newSession(name, uid);
+    return sendJson(res, 200, { ok: true, user: name, uid, token: linked.token, exp: linked.exp });
+  }
+
+  // مبادلة هوية Firebase بجلسة خادم طويلة (30 يوماً): الدخول الأول يحتاج الإنترنت، ثم يعمل التطبيق على
+  // الشبكة الداخلية دونه. يجددها التطبيق كلما توفر الإنترنت؛ previous (اختياري) هي الجلسة القديمة فتُلغى.
+  if (pathname === '/api/session' && req.method === 'POST') {
+    let uid;
+    try { uid = await verifyFirebaseToken(firebaseBearer(req)); }
+    catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    const body = await readBody(req, 4 * 1024);
+    const found = Object.entries(users()).find(([, r]) => r.firebaseUid === uid);
+    if (!found) return sendJson(res, 401, { ok: false, error: 'firebase_unlinked' });
+    const [name, rec] = found;
+    if (rec.disabled) return sendJson(res, 403, { ok: false, error: 'account_disabled' });
+    const previous = String(body.previous || '');
+    if (/^[0-9a-f]{64}$/.test(previous)) {
+      const key = tokenKey(previous);
+      if (sessions.get(key)?.user === name) sessions.delete(key);
+    }
+    const created = newSession(name, uid);
+    return sendJson(res, 200, { ok: true, token: created.token, exp: created.exp, user: name, uid });
   }
 
   // تسجيل الدخول: كلمة المرور تُرسل لأول مرة عبر الشبكة المحلية (HTTP). الحل الكامل HTTPS في الخطوة التالية.
@@ -344,7 +394,8 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 401, { ok: false, error: 'bad credentials' });
     }
     failures.delete(name);
-    return sendJson(res, 200, { ok: true, token: newSession(name), user: name });
+    const legacy = newSession(name);
+    return sendJson(res, 200, { ok: true, token: legacy.token, exp: legacy.exp, user: name });
   }
 
   // تفعيل الحساب: المنتسب يكتب اسمه ورمز التفعيل (لمرة واحدة) ثم يختار كلمة سره بنفسه
@@ -377,7 +428,7 @@ async function handleApi(req, res, pathname) {
 
   if (pathname === '/api/logout' && req.method === 'POST') {
     const m = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '');
-    if (m) sessions.delete(m[1]);
+    if (m && sessions.delete(tokenKey(m[1]))) saveSessions();
     return sendJson(res, 200, { ok: true });
   }
 
@@ -853,6 +904,7 @@ async function handleAdmin(req, res, pathname) {
     delete rec.firebaseLink;
     all[name] = rec;
     writeJson(USERS_FILE, all);
+    dropSessions((s) => s.user === name); // جلسات الهوية القديمة لم تعد صالحة
     return sendJson(res, 200, { ok: true, username: name });
   }
   if (pathname === '/admin/api/users/role' && req.method === 'POST') {
@@ -873,6 +925,8 @@ async function handleAdmin(req, res, pathname) {
     if (!all[name]) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود' });
     all[name].disabled = !!body.disabled;
     writeJson(USERS_FILE, all);
+    // التعطيل يوقف كل جلسات الحساب فوراً، ولا تعود بإعادة التفعيل: يدخل صاحبه من جديد
+    if (all[name].disabled) dropSessions((s) => s.user === name);
     return sendJson(res, 200, { ok: true, username: name, disabled: all[name].disabled });
   }
 

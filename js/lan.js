@@ -41,24 +41,85 @@ async function send(method, path, body, token) {
   }
 }
 
+// ---- جلسة الخادم الدائمة ----
+// الدخول الأول عبر Firebase يحتاج الإنترنت: نبادل رمز Firebase (صالح ساعة) بجلسة خادم مدتها 30 يوماً،
+// فيستمر العمل على الشبكة الداخلية دون إنترنت. نجددها في الخلفية كلما توفر الإنترنت وبقي أقل من 25 يوماً.
+const RENEW_BEFORE_MS = 25 * 24 * 3600 * 1000;
+const RENEW_RETRY_MS = 3600 * 1000; // محاولة تجديد واحدة كل ساعة على الأكثر
+const FIREBASE_WAIT_MS = 5000; // دون إنترنت قد يتأخر تحميل Firebase؛ لا ننتظره أكثر من ذلك
+let renewing = null;
+let lastRenewTry = 0;
+
+async function firebaseTokenQuick() {
+  let timer;
+  try {
+    return await Promise.race([
+      firebaseTokenProvider().catch(() => ''),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(''), FIREBASE_WAIT_MS); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+async function storeSession(data) {
+  await setSetting('lanToken', data.token);
+  await setSetting('lanTokenExp', Number(data.exp) || 0);
+  await setSetting('lanTokenUid', data.uid || '');
+  if (data.user) await setSetting('lanUser', data.user);
+}
+async function clearSession() {
+  await deleteSetting('lanToken');
+  await deleteSetting('lanTokenExp');
+  await deleteSetting('lanTokenUid');
+}
+// يعيد رمز الجلسة الجديدة، أو '' إن لم تتوفر هوية Firebase الآن (لا إنترنت، أو لم يُسجَّل الدخول)
+async function exchangeFirebase() {
+  const idToken = await firebaseTokenQuick();
+  if (!idToken) return '';
+  const previous = await getSetting('lanToken', '');
+  const res = await send('POST', '/api/session', { previous }, idToken);
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok && data.token) { await storeSession(data); return data.token; }
+  if (data.error === 'firebase_unlinked') throw lanError('سجّل الدخول عبر Firebase ثم اربط الحساب برمز يصدره مدير الخادم.', 'auth');
+  if (data.error === 'account_disabled') { await clearSession(); throw lanError('عُطّل هذا الحساب على خادم المؤسسة. راجع المدير.', 'auth'); }
+  return '';
+}
+let lastExchangeMiss = 0; // آخر مبادلة لم تجد هوية Firebase (لا إنترنت): لا نعيدها قبل دقيقة
+function renew() {
+  renewing ||= exchangeFirebase()
+    .then((token) => { lastExchangeMiss = token ? 0 : Date.now(); return token; })
+    .finally(() => { renewing = null; });
+  return renewing;
+}
+// رمز جلسة صالح للخادم: المحفوظ إن وُجد (دون إنترنت)، وإلا نبادل هوية Firebase بجلسة جديدة
+export async function ensureLanSession() {
+  const token = await getSetting('lanToken', '');
+  if (!token) return Date.now() - lastExchangeMiss < 60000 ? '' : renew();
+  const exp = Number(await getSetting('lanTokenExp', 0)) || 0;
+  const now = Date.now();
+  if (await getSetting('lanTokenUid', '') && exp && exp - now < RENEW_BEFORE_MS && now - lastRenewTry > RENEW_RETRY_MS) {
+    lastRenewTry = now;
+    renew().catch(() => {}); // في الخلفية: الجلسة الحالية ما زالت صالحة
+  }
+  return token;
+}
+
 async function call(method, path, body) {
-  const firebaseToken = await firebaseTokenProvider().catch(() => '');
-  const legacyToken = await getSetting('lanToken', '');
-  let token = firebaseToken || legacyToken;
-  if (!token) throw lanError('سجّل الدخول إلى خادم المؤسسة من الإعدادات ← الشبكة أولاً.', 'auth');
+  let token = await ensureLanSession();
+  if (!token) throw lanError('سجّل الدخول مرة واحدة وأنت متصل بالإنترنت، ثم يعمل التطبيق على شبكة المؤسسة دونه.', 'auth');
   let res = await send(method, path, body, token);
   let data = await res.json().catch(() => ({}));
-  // حساب قديم لم يُربط بعد وصاحبه مسجّل في Firebase: نكمل بجلسة الخادم القديمة
-  if (res.status === 401 && data.error === 'firebase_unlinked' && legacyToken && token !== legacyToken) {
-    token = legacyToken;
-    res = await send(method, path, body, token);
-    data = await res.json().catch(() => ({}));
+  // الجلسة انتهت أو أُلغيت: نطلب جلسة جديدة من Firebase مرة واحدة (تنجح إن توفر الإنترنت)
+  if (res.status === 401) {
+    await clearSession();
+    const fresh = await renew();
+    if (fresh) {
+      token = fresh;
+      res = await send(method, path, body, token);
+      data = await res.json().catch(() => ({}));
+    }
   }
   if (res.status === 401) {
-    if (data.error === 'firebase_unlinked') throw lanError('سجّل الدخول عبر Firebase ثم اربط الحساب برمز يصدره مدير الخادم.', 'auth');
-    if (token === firebaseToken) throw lanError('تعذّر التحقق من جلسة Firebase. سجّل الدخول مجدداً.', 'auth');
-    await deleteSetting('lanToken');
-    throw lanError('انتهت جلسة خادم المؤسسة. سجّل الدخول من الإعدادات ← الشبكة.', 'auth');
+    await clearSession();
+    throw lanError('انتهت جلسة خادم المؤسسة. اتصل بالإنترنت وافتح التطبيق، أو سجّل الدخول من الإعدادات ← الشبكة.', 'auth');
   }
   if (!res.ok || !data.ok) {
     const messages = {
@@ -82,8 +143,7 @@ export async function lanLogin(username, password) {
   const data = await res.json().catch(() => ({}));
   if (res.status === 429) throw new Error('الحساب مقفل مؤقتاً بسبب محاولات فاشلة. انتظر ٥ دقائق.');
   if (!res.ok || !data.ok) throw new Error('اسم المستخدم أو كلمة المرور غير صحيحة.');
-  await setSetting('lanToken', data.token);
-  await setSetting('lanUser', data.user);
+  await storeSession({ token: data.token, exp: data.exp, uid: '', user: data.user });
   return data.user;
 }
 export async function lanLinkFirebase(username, code) {
@@ -107,7 +167,9 @@ export async function lanLinkFirebase(username, code) {
     };
     throw new Error(messages[data.error] || 'تعذّر ربط الحساب بخادم المؤسسة.');
   }
-  await setSetting('lanUser', data.user);
+  // الخادم يعطي جلسة دائمة مع الربط؛ الخادم الأقدم لا يعطيها فنبادلها عند أول طلب
+  if (data.token) await storeSession(data);
+  else await setSetting('lanUser', data.user);
   return data.user;
 }
 export async function lanLogout() {
@@ -116,8 +178,9 @@ export async function lanLogout() {
     const b = clean(await getSetting('netServer', ''));
     if (/^https?:\/\//.test(b)) fetch(`${b}/api/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
   }
-  await deleteSetting('lanToken');
+  await clearSession();
   await deleteSetting('lanUser');
+  lastExchangeMiss = 0; // دخول جديد بعدها يبادل فوراً
 }
 
 export async function lanListTasks() {

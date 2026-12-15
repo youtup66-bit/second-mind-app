@@ -1,7 +1,7 @@
 // الصندوق الصادر: كل تغيير يُحفظ على الجهاز أولاً، ويُرسل إلى خادم المؤسسة عند توفر الشبكة.
 // كل عملية بمعرّف فريد، فلا تُطبَّق مرتين حتى لو انقطع الاتصال أثناء الإرسال.
 import { getSetting, setSetting } from './storage.js';
-import { lanOn, lanToken, lanBase } from './lan.js';
+import { lanOn, ensureLanSession, lanBase } from './lan.js';
 
 const KEY = 'outbox';
 const emit = () => window.dispatchEvent(new Event('sm:outbox'));
@@ -25,7 +25,7 @@ let flushing = false;
 export async function flush() {
   if (flushing) return;
   if (!(await lanOn().catch(() => false))) return;
-  const token = await lanToken().catch(() => '');
+  const token = await ensureLanSession().catch(() => ''); // جلسة الخادم الدائمة (تُبادل من Firebase أول مرة)
   if (!token || !navigator.onLine) return;
   const list = await pending();
   if (!list.length) return;
@@ -53,7 +53,7 @@ export async function flush() {
 // الاتجاه المعاكس: نسحب الهيكل من الخادم إن كان أحدث من نسختنا، ولا نسحب إن بقي تغيير محلي لم يُرسل
 export async function pullStructure() {
   if (!(await lanOn().catch(() => false))) return;
-  const token = await lanToken().catch(() => '');
+  const token = await ensureLanSession().catch(() => ''); // جلسة الخادم الدائمة (تُبادل من Firebase أول مرة)
   if (!token || !navigator.onLine) return;
   if ((await pending()).some((op) => op.kind === 'structure')) return; // التغيير المحلي أولاً
   try {
