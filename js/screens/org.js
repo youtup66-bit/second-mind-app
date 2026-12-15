@@ -6,7 +6,7 @@ import {
   cloudConfig, setCloudConfig, clearCloudConfig, session, signInWithFirebase, firebaseIdentity, signOut, createOrg,
   readInvite, joinWithInvite, orgExists, sendReset,
 } from '../cloud.js';
-import { lanLogin } from '../lan.js';
+import { lanOn, ensureLanSession, lanLinkFirebase } from '../lan.js';
 
 export const title = 'المؤسسة';
 
@@ -21,9 +21,15 @@ export async function mount(root) {
   root.innerHTML = '<p class="muted org-wait">لحظة…</p>';
   let cfg = null, s = null, err = null;
   const pendingFirebase = await getSetting('firebaseBootstrap', false);
-  const netMode = await getSetting('netMode', 'internet');
+  let netMode = await getSetting('netMode', 'internet');
   try {
     cfg = await cloudConfig();
+    // التطبيق مفتوح من خادم المؤسسة نفسه: Firebase للهوية فقط، وكل البيانات عبر هذا الخادم
+    if (await getSetting('servedByOrgServer', false) && netMode !== 'lan') {
+      await setSetting('netMode', 'lan');
+      if (!(await getSetting('netServer', ''))) await setSetting('netServer', location.origin);
+      netMode = 'lan';
+    }
     if (pendingFirebase) {
       const identity = cfg ? await firebaseIdentity() : null;
       if (identity) {
@@ -35,8 +41,14 @@ export async function mount(root) {
     s = (cfg || netMode === 'lan') ? await session() : null;
   } catch (e) { err = e; }
   if (!alive) return;
-  if (!cfg && netMode !== 'lan') return renderSetup(root);
+  if (!cfg) return renderSetup(root);
   if (s?.member) return renderAccount(root, s);
+  // مع الخادم: هوية Firebase موجودة والحساب غير مربوط بعد ← خطوة الربط مباشرة بدل الدخول من جديد
+  if (netMode === 'lan' && !err && !(await getSetting('lanToken', ''))) {
+    const identity = await firebaseIdentity().catch(() => null);
+    if (!alive) return;
+    if (identity) return renderLinkAccount(root);
+  }
   if (s?.user) return renderStranger(root);
   return renderLogin(root, err, !!cfg);
 }
@@ -109,13 +121,9 @@ function renderSetup(root) {
           <button class="btn" id="cfg-save" type="submit">ربط المؤسسة</button>
           <p class="status" id="cfg-msg" role="status"></p>
         </form>
+        <p class="muted">إن فتحت التطبيق من خادم المؤسسة، فيكفي أن يضبط المدير Firebase مرة واحدة من برنامج الإدارة ← الحسابات ← «إعداد Firebase للتطبيق»، ثم أعد تحميل الصفحة.</p>
       </section>
-      <button type="button" class="link-btn" id="setup-lan">تسجيل الدخول عبر خادم المؤسسة</button>
     </div>`;
-  root.querySelector('#setup-lan').addEventListener('click', async () => {
-    await setSetting('loginProvider', 'lan');
-    await renderLogin(root, null, false);
-  });
   const btn = root.querySelector('#cfg-save');
   root.querySelector('#cfg-form').addEventListener('submit', busyButton(btn, async () => {
     const msg = root.querySelector('#cfg-msg');
@@ -143,10 +151,53 @@ function renderFirebasePending(root, identity) {
   root.querySelector('#firebase-continue').addEventListener('click', () => { location.hash = '#/home'; });
 }
 
+// هوية Firebase صحيحة لكن الحساب غير مربوط بخادم المؤسسة: يُدخل اسم المستخدم ورمز الربط من المدير (مرة واحدة)
+function renderLinkAccount(root, message = '') {
+  root.innerHTML = `
+    <div class="org">
+      <div class="org-hero">
+        <div class="org-hero__icon" aria-hidden="true">🔗</div>
+        <h2>ربط حسابك بخادم المؤسسة</h2>
+        <p class="muted">تم التحقق من هويتك. اكتب اسم المستخدم ورمز الربط الذي أعطاك إياه المدير (صالح 48 ساعة).</p>
+      </div>
+      <form class="card org-form" id="link-form">
+        ${message ? `<p class="status status--err">${esc(message)}</p>` : ''}
+        ${userField('lk-user', 'اسم المستخدم على الخادم')}
+        ${field('lk-code', 'رمز الربط', 'type="text" dir="ltr" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" required')}
+        <button class="btn" id="lk-go" type="submit">ربط الحساب</button>
+        <p class="status" id="lk-msg" role="status"></p>
+        <div class="row"><button type="button" class="link-btn" id="lk-out">الدخول بحساب آخر</button></div>
+      </form>
+    </div>`;
+  const btn = root.querySelector('#lk-go');
+  root.querySelector('#link-form').addEventListener('submit', busyButton(btn, async () => {
+    const msg = root.querySelector('#lk-msg');
+    try {
+      await lanLinkFirebase(root.querySelector('#lk-user').value, root.querySelector('#lk-code').value);
+      const s = await session();
+      if (!s?.member) { setMsg(msg, 'رُبط الحساب، لكن تعذّر فتح الجلسة. تحقق من الاتصال بخادم المؤسسة.'); return; }
+      location.hash = s.member.role === 'manager' ? '#/structure' : '#/group';
+    } catch (e) { setMsg(msg, e.message); }
+  }));
+  root.querySelector('#lk-out').addEventListener('click', async () => { await signOut(); reload(); });
+}
+
+// رقم إصدار نسخة الويب المعروضة (يُقرأ من sw.js)، ليعرف المستخدم هل وصله التحديث
+async function showVersion(el) {
+  if (!el) return;
+  try {
+    const text = await (await fetch('sw.js', { cache: 'no-store' })).text();
+    const v = /const VERSION = (\d+)/.exec(text)?.[1];
+    if (v && el.isConnected) el.textContent = `الإصدار ${v}`;
+  } catch { /* لا شيء */ }
+}
+
 // ---- الدخول (أو إنشاء المؤسسة إن لم تُنشأ بعد) ----
 async function renderLogin(root, err, firebaseAvailable = true) {
   let exists = true;
-  if (firebaseAvailable) {
+  const viaServer = await lanOn().catch(() => false);
+  // مع خادم المؤسسة لا ننشئ مؤسسة على Firebase: المؤسسة موجودة على الخادم
+  if (firebaseAvailable && !viaServer) {
     try { exists = await orgExists(); } catch (e) { err ||= e; }
   }
   if (!alive) return;
@@ -169,14 +220,7 @@ async function renderLogin(root, err, firebaseAvailable = true) {
       ${err ? `<p class="status status--err">${esc(err.message)}</p>` : ''}
       <form class="card org-form${exists ? ' auth-card' : ''}" id="login-form">
         ${exists ? '<h3 class="auth-h">تسجيل الدخول</h3>' : ''}
-        <label class="org-field"><span>طريقة تسجيل الدخول</span>
-          <select id="li-provider" aria-label="طريقة تسجيل الدخول">
-            <option value="lan">خادم المؤسسة</option>
-            <option value="firebase" ${firebaseAvailable ? '' : 'disabled'}>الإنترنت عبر Firebase</option>
-          </select>
-        </label>
-        <p class="muted" id="li-provider-help"></p>
-        ${firebaseAvailable ? '' : '<button type="button" class="link-btn" id="li-config">إعداد Firebase للإنترنت</button>'}
+        <p class="muted">الدخول الأول يحتاج الإنترنت. بعده يعمل التطبيق على شبكة المؤسسة دون إنترنت.</p>
         ${userField('li-user', 'البريد (لرئيس القسم بعد ربطه) أو اسم المستخدم')}
         ${field('li-pass', 'كلمة المرور', 'type="password" autocomplete="current-password" dir="ltr" required')}
         <div id="li-key-wrap" hidden>${field('li-key', 'مفتاح Gemini (للمدير فقط، يُحفظ على هذا الجهاز)', 'type="password" autocomplete="off" dir="ltr"')}</div>
@@ -199,26 +243,13 @@ async function renderLogin(root, err, firebaseAvailable = true) {
       </form>
       ${canUpdateApp() ? '<p class="org-foot"><button type="button" class="link-btn" id="org-update">⬇️ تحديث التطبيق</button></p>' : ''}
       <p class="org-foot"><button type="button" class="link-btn" id="unlink">فصل هذا الجهاز عن المؤسسة</button></p>
+      <p class="org-foot muted" id="org-ver"></p>
     </div>`;
 
   const liBtn = root.querySelector('#li-go');
-  const provider = root.querySelector('#li-provider');
-  const rememberedProvider = await getSetting('loginProvider', null);
-  provider.value = firebaseAvailable ? (rememberedProvider || 'firebase') : 'lan';
-  const providerHelp = root.querySelector('#li-provider-help');
-  const updateProviderHelp = () => {
-    providerHelp.textContent = provider.value === 'lan'
-      ? 'دخول بكلمة مرور الخادم للحسابات القديمة غير المرتبطة فقط. بعد ربط الحساب، استخدم دخول Firebase ثم يتولى التطبيق الاتصال بالخادم.'
-      : 'يتحقق Firebase من الهوية ويحفظ الجلسة. اربط الحساب بالخادم مرة واحدة من الإعدادات ← الشبكة باستخدام رمز المدير.';
-    root.querySelector('#li-act').hidden = !firebaseAvailable || provider.value !== 'firebase';
-    root.querySelector('#li-forgot').hidden = !firebaseAvailable || provider.value !== 'firebase';
-  };
-  updateProviderHelp();
-  provider.addEventListener('change', async () => {
-    await setSetting('loginProvider', provider.value);
-    updateProviderHelp();
-  });
-  root.querySelector('#li-config')?.addEventListener('click', () => renderSetup(root));
+  // دعوات Firebase القديمة لا تُستعمل مع الخادم: الربط فيه برمز يصدره المدير بعد الدخول
+  root.querySelector('#li-act').hidden = viaServer;
+  showVersion(root.querySelector('#org-ver'));
   // التحديث هنا لأن الإعدادات مقفلة قبل التسجيل
   root.querySelector('#org-update')?.addEventListener('click', (e) => {
     const b = e.currentTarget;
@@ -262,19 +293,21 @@ async function renderLogin(root, err, firebaseAvailable = true) {
     const keyField = root.querySelector('#li-key');
     try {
       const password = root.querySelector('#li-pass').value;
-      if (provider.value === 'firebase') {
-        await signInWithFirebase(user, password);
-        await setSetting('loginProvider', 'firebase');
+      await signInWithFirebase(user, password);
+      await setSetting('loginProvider', 'firebase');
+      if (!viaServer) {
         await setSetting('firebaseBootstrap', true);
-        // لا نجعل إعداد خادم المؤسسة شرطاً لفتح التطبيق بعد نجاح التحقق من الهوية.
         location.hash = '#/home';
         return;
       }
-      await signOut();
-      await lanLogin(user, password);
-      await setSetting('netMode', 'lan');
-      await setSetting('loginProvider', 'lan');
+      // مع الخادم: نبادل الهوية بجلسة خادم دائمة؛ الحساب غير المربوط يُطلب له رمز الربط من المدير
+      try { await ensureLanSession(); }
+      catch (e) {
+        if (e && e.code === 'auth') return renderLinkAccount(root, e.message);
+        throw e;
+      }
       const s = await session();
+      if (!s?.member) return renderLinkAccount(root, 'لم يُربط حسابك بخادم المؤسسة بعد.');
       if (s?.member?.role === 'manager') {
         // حساب المدير بلا مفتاح على هذا الجهاز: نطلبه الآن (بعد التحقق من الدور)
         await setSetting('managerUser', user);
@@ -306,7 +339,6 @@ async function renderLogin(root, err, firebaseAvailable = true) {
   root.querySelector('#li-forgot').addEventListener('click', async () => {
     const msg = root.querySelector('#li-msg');
     const typed = root.querySelector('#li-user').value.trim();
-    if (provider.value !== 'firebase') { setMsg(msg, 'استعادة كلمة المرور عبر البريد متاحة لمسار Firebase فقط.'); return; }
     if (!typed.includes('@')) { setMsg(msg, 'إن ربطت بريدك فاكتبه في الخانة الأولى ثم اضغط «نسيت كلمة المرور» مرة أخرى. غير ذلك: اطلب من مسؤولك رابط استعادة.'); return; }
     try { await sendReset(typed); setMsg(msg, `أرسلنا رابط تغيير كلمة المرور إلى ${typed}.`, true); } catch (e) { setMsg(msg, e.message); }
   });

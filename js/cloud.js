@@ -58,9 +58,32 @@ async function lanSession() {
 export async function cloudConfig() {
   const saved = await getSetting('cloud', null);
   if (saved) return saved;
-  if (!ORG_DEFAULT_TEXT) return null;
-  try { return parseFirebaseConfig(ORG_DEFAULT_TEXT); } catch { return null; }
+  if (ORG_DEFAULT_TEXT) {
+    try { return parseFirebaseConfig(ORG_DEFAULT_TEXT); } catch { /* نجرّب الخادم */ }
+  }
+  return serverFirebaseConfig();
 } // { apiKey, authDomain, projectId, appId }
+
+// التطبيق المفتوح من خادم المؤسسة نفسه يأخذ إعداد Firebase منه (يضبطه المدير من برنامج الإدارة)،
+// ويحفظه على الجهاز فلا يحتاجه مرة أخرى. مرة واحدة لكل تحميل للصفحة.
+let serverConfigTried = null;
+function serverFirebaseConfig() {
+  serverConfigTried ||= (async () => {
+    if (!/^https?:$/.test(location.protocol) || /\.github\.io$/.test(location.hostname)) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await fetch('/api/firebase-config', { cache: 'no-store', signal: ctrl.signal });
+      if (!res.ok) return null;
+      const { config } = await res.json();
+      const cfg = parseFirebaseConfig(JSON.stringify(config));
+      await setSetting('cloud', cfg);
+      await setSetting('servedByOrgServer', true); // الصفحة من خادم المؤسسة: بياناتها تمر عبره
+      return cfg;
+    } catch { return null; } finally { clearTimeout(timer); }
+  })();
+  return serverConfigTried;
+}
 export async function setCloudConfig(cfg) {
   const c = typeof cfg === 'string' ? parseFirebaseConfig(cfg) : parseFirebaseConfig(JSON.stringify(cfg));
   const old = await cloudConfig();

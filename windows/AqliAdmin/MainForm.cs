@@ -3315,9 +3315,77 @@ namespace AqliAdmin
             layout.Controls.Add(editor, 0, 0);
             layout.Controls.Add(_usersGrid, 0, 1);
             _accountStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight };
-            layout.Controls.Add(_accountStatus, 0, 2);
+            // إعداد Firebase للتطبيق: يُلصق مرة واحدة هنا، فيأخذه كل جهاز يفتح التطبيق من الخادم
+            var firebaseConfig = new Button { Text = "إعداد Firebase للتطبيق", Dock = DockStyle.Fill };
+            firebaseConfig.Click += async (s, e) => await ConfigureFirebaseAsync();
+            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
+            bottom.Controls.Add(_accountStatus, 0, 0);
+            bottom.Controls.Add(firebaseConfig, 1, 0);
+            layout.Controls.Add(bottom, 0, 2);
             tab.Controls.Add(layout);
             return tab;
+        }
+
+        private async Task ConfigureFirebaseAsync()
+        {
+            try
+            {
+                var current = await ApiAsync("/admin/api/firebase-config", HttpMethod.Get, null, true);
+                var config = Map(current, "config");
+                var project = StringValue(current, "projectId");
+                var intro = (config == null
+                    ? "لم يُضبط إعداد Firebase على الخادم بعد."
+                    : "الإعداد الحالي للمشروع: " + StringValue(config, "projectId")) +
+                    Environment.NewLine + "الصق firebaseConfig من وحدة تحكم Firebase (إعدادات المشروع ← تطبيقك على الويب)" +
+                    (String.IsNullOrEmpty(project) ? "." : "، ويجب أن يكون للمشروع " + project + ".");
+                var text = PromptMultiline("إعداد Firebase للتطبيق", intro);
+                if (String.IsNullOrWhiteSpace(text)) return;
+                var saved = await ApiAsync("/admin/api/firebase-config", HttpMethod.Post,
+                    new Dictionary<string, object> { { "text", text } }, true);
+                _accountStatus.Text = "حُفظ إعداد Firebase للمشروع " + StringValue(Map(saved, "config"), "projectId") +
+                    ". يظهر الدخول عبر Firebase في التطبيق المفتوح من الخادم.";
+            }
+            catch (Exception ex) { _accountStatus.Text = ex.Message; }
+        }
+
+        private string PromptMultiline(string caption, string intro)
+        {
+            using (var dialog = new Form())
+            using (var label = new Label())
+            using (var input = new TextBox())
+            using (var ok = new Button())
+            using (var cancel = new Button())
+            {
+                dialog.Text = caption;
+                dialog.Size = new Size(560, 380);
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.RightToLeft = RightToLeft.Yes;
+                dialog.RightToLeftLayout = true;
+                label.Text = intro;
+                label.Dock = DockStyle.Top;
+                label.Height = 56;
+                input.Multiline = true;
+                input.ScrollBars = ScrollBars.Vertical;
+                input.AcceptsReturn = true;
+                input.RightToLeft = RightToLeft.No;
+                input.Font = new Font(FontFamily.GenericMonospace, 9f);
+                input.Dock = DockStyle.Fill;
+                ok.Text = "حفظ";
+                ok.DialogResult = DialogResult.OK;
+                cancel.Text = "إلغاء";
+                cancel.DialogResult = DialogResult.Cancel;
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 42 };
+                buttons.Controls.Add(ok);
+                buttons.Controls.Add(cancel);
+                dialog.Controls.Add(input);
+                dialog.Controls.Add(label);
+                dialog.Controls.Add(buttons);
+                ApplyWindowsTheme(dialog);
+                dialog.CancelButton = cancel;
+                return dialog.ShowDialog(this) == DialogResult.OK ? input.Text : null;
+            }
         }
 
         private TabPage BuildBackupTab()

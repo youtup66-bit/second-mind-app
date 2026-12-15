@@ -99,6 +99,25 @@ function checkPassword(password, rec) {
 // فتسرّب الملف لا يكشف رموزاً صالحة. الجلسة { user, uid, exp }: uid فارغ لجلسة كلمة المرور القديمة،
 // ومعرّف Firebase لجلسة بُودلت برمز Firebase (تبقى صالحة دون إنترنت حتى تنتهي).
 const SESSIONS_FILE = path.join(DATA, 'sessions.json');
+const FIREBASE_WEB_FILE = path.join(DATA, 'firebase-web-config.json');
+// يقبل لصقة firebaseConfig كما هي من وحدة تحكم Firebase (كائن JavaScript لا JSON صارم)
+function parseFirebaseWebConfig(text) {
+  const src = String(text || '').slice(0, 8000);
+  const pick = (key) => {
+    const m = new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"'\\r\\n]{1,200})["']`).exec(src);
+    return m ? m[1].trim() : '';
+  };
+  const cfg = {};
+  for (const key of ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId']) {
+    const v = pick(key);
+    if (v) cfg[key] = v;
+  }
+  if (!cfg.apiKey || !cfg.authDomain || !cfg.projectId || !cfg.appId) throw new Error('اللصقة ناقصة: يلزم apiKey وauthDomain وprojectId وappId.');
+  if (!/^[A-Za-z0-9_-]{20,80}$/.test(cfg.apiKey) || !/^[a-z0-9-]{4,40}$/.test(cfg.projectId)) throw new Error('قيم firebaseConfig غير صالحة.');
+  const project = process.env.AQLI_PROJECT_ID;
+  if (project && cfg.projectId !== project) throw new Error(`المشروع في اللصقة (${cfg.projectId}) يختلف عن مشروع الخادم (${project}).`);
+  return cfg;
+}
 const MAX_SESSIONS_PER_USER = 10;
 const tokenKey = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const sessions = new Map(Object.entries(readJson(SESSIONS_FILE, {})).filter(([, s]) => s && s.exp > Date.now()));
@@ -357,6 +376,13 @@ async function handleApi(req, res, pathname) {
     // الربط ينجح بالإنترنت، فنعطي جلسة الخادم مباشرة ليستمر العمل لاحقاً دون إنترنت
     const linked = newSession(name, uid);
     return sendJson(res, 200, { ok: true, user: name, uid, token: linked.token, exp: linked.exp });
+  }
+
+  // إعداد Firebase للويب (apiKey وprojectId...): بيانات عامة بطبيعتها (تظهر في أي صفحة تستخدم Firebase)،
+  // يضبطها المدير من برنامج الإدارة، فيستطيع التطبيق المفتوح من الخادم تسجيل الدخول دون لصقها على كل جهاز.
+  if (pathname === '/api/firebase-config' && req.method === 'GET') {
+    const config = readJson(FIREBASE_WEB_FILE, null);
+    return config ? sendJson(res, 200, { ok: true, config }) : sendJson(res, 404, { ok: false, error: 'not_configured' });
   }
 
   // مبادلة هوية Firebase بجلسة خادم طويلة (30 يوماً): الدخول الأول يحتاج الإنترنت، ثم يعمل التطبيق على
@@ -906,6 +932,17 @@ async function handleAdmin(req, res, pathname) {
     writeJson(USERS_FILE, all);
     dropSessions((s) => s.user === name); // جلسات الهوية القديمة لم تعد صالحة
     return sendJson(res, 200, { ok: true, username: name });
+  }
+  if (pathname === '/admin/api/firebase-config' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, config: readJson(FIREBASE_WEB_FILE, null), projectId: process.env.AQLI_PROJECT_ID || '' });
+  }
+  if (pathname === '/admin/api/firebase-config' && req.method === 'POST') {
+    const body = await readBody(req, 16 * 1024);
+    let cfg;
+    try { cfg = parseFirebaseWebConfig(body.text); }
+    catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+    writeJson(FIREBASE_WEB_FILE, cfg);
+    return sendJson(res, 200, { ok: true, config: cfg });
   }
   if (pathname === '/admin/api/users/role' && req.method === 'POST') {
     const body = await readBody(req);
