@@ -52,6 +52,8 @@ function pickSize() {
     document.body.appendChild(box);
   });
 }
+const groupsView0 = () => new URLSearchParams(location.hash.split('?')[1] || '').get('view') === 'groups';
+
 export async function mountMode(root, mode) {
   const base = '#/chats';
   const tabParam = new URLSearchParams(location.hash.split('?')[1] || '').get('tab');
@@ -66,13 +68,18 @@ export async function mountMode(root, mode) {
   } else {
     root.innerHTML = '<p class="muted org-wait">لحظة…</p>';
   }
-  const s = await session().catch(() => null);
+  let s = await session().catch(() => null);
   if (!root.isConnected) return;
   if (!s?.member) {
-    // دخل بالإنترنت ولم تُفتح جلسة الخادم بعد (الهاتف خارج شبكة المؤسسة)
-    const waiting = await getSetting('firebaseBootstrap', false);
+    // دخل بالإنترنت ولم تُفتح جلسة الخادم بعد: يدخل التطبيق ويرى الكرة الرئيسية والإعدادات،
+    // وتظهر بيانات المؤسسة عند الاتصال بخادمها (لا عوائق أمام ضبط الخادم)
+    if (await getSetting('firebaseBootstrap', false)) {
+      const addr = await getSetting('netServer', '');
+      const note = `غير متصل بخادم المؤسسة${addr ? ` (${addr})` : ''}. تظهر بيانات المؤسسة عند الاتصال بشبكتها؛ ويُضبط العنوان من الإعدادات ← الشبكة.`;
+      if (!groupsView0()) return mountList(root, { member: { role: 'guest' }, org: {}, offline: true }, note, mode, tab);
+    }
     root.innerHTML = `<div class="org"><div class="org-hero"><div class="org-hero__icon" aria-hidden="true">💬</div>
-      <h2>${waiting ? 'بانتظار خادم المؤسسة' : 'منشورات الأعمال'}</h2><p class="muted">${waiting ? 'دخولك محفوظ. اتصل بشبكة المؤسسة لتظهر الكرة الرئيسية وبيانات المؤسسة.' : 'ادخل إلى المؤسسة أولاً.'}</p></div>
+      <h2>منشورات الأعمال</h2><p class="muted">ادخل إلى المؤسسة أولاً.</p></div>
       <a class="btn org-wide" href="#/org">الدخول إلى المؤسسة</a></div>`;
     return;
   }
@@ -544,6 +551,7 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
             ${ringItems.filter((m) => m[3]).map(([label, href, icon, , x, y]) => `<a class="ring-item" href="${href}" style="--x:${x};--y:${y}">${ico(icon)}<span>${label}</span></a>`).join('')}
           </nav>
         </div>
+        ${s.offline ? `<p class="wa-note ring-offline" role="status">${esc(syncErr)}</p>` : ''}
         ${manager ? `<div class="daily-side" id="daily-side"><button type="button" class="daily-close" aria-label="إخفاء التقرير اليومي"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><div class="daily-title">${ico('daily')}<span>تقرير يومي</span></div><div class="daily-list" id="daily-list"><p class="muted">لحظة…</p></div></div>` : ''}
       </section>`;
     if (manager) {

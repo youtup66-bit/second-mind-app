@@ -80,7 +80,7 @@ async function navigate() {
     history.replaceState(null, '', '#/chats');
   }
   // الإعدادات لا تُفتح قبل التسجيل بالمؤسسة: تُفتح شاشة الدخول بدلاً منها
-  if (name === 'settings' && !role) {
+  if (name === 'settings' && !role && !(await getSetting('firebaseBootstrap', false))) {
     name = 'org';
     history.replaceState(null, '', '#/org');
   }

@@ -1492,3 +1492,6 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 }
 .app-lock .btn { width: min(320px, 100%); }
 .app-lock__msg { max-width: 320px; text-align: center; min-height: 1.4em; }
+
+/* الكرة الرئيسية دون اتصال بخادم المؤسسة: تنبيه صغير أسفلها */
+.ring-offline { margin: 10px 16px 0; text-align: center; }
