@@ -288,6 +288,8 @@ async function renderLogin(root, err, firebaseAvailable = true) {
     const user = liUser.value.trim();
     const keyField = root.querySelector('#li-key');
     try {
+      // لوحة مفاتيح عربية: حرف عربي في البريد أو اسم المستخدم (مثل ح مكان p) يجعل الدخول يفشل دون سبب ظاهر
+      if (/[\u0600-\u06FF]/.test(user)) { setMsg(root.querySelector('#li-msg'), 'البريد أو اسم المستخدم فيه حرف عربي. حوّل لوحة المفاتيح إلى الإنجليزية وأعد كتابته.'); liUser.focus(); return; }
       const password = root.querySelector('#li-pass').value;
       await signInWithFirebase(user, password);
       await setSetting('loginProvider', 'firebase');
