@@ -3,7 +3,7 @@ import { PUBLIC_BASE, IS_DEV } from '../env.js';
 import { getSetting, setSetting, deleteSetting } from '../storage.js';
 import { canUpdateApp, startAppUpdate } from '../app-update.js';
 import {
-  cloudConfig, clearCloudConfig, session, signInWithFirebase, firebaseIdentity, signOut, createOrg, fetchServerUrl,
+  cloudConfig, clearCloudConfig, session, signInWithFirebase, registerWithFirebase, firebaseIdentity, signOut, createOrg, fetchServerUrl,
   readInvite, joinWithInvite, orgExists, sendReset,
 } from '../cloud.js';
 import { lanOn, ensureLanSession, lanLinkFirebase } from '../lan.js';
@@ -152,22 +152,21 @@ function renderLinkAccount(root, message = '') {
       <div class="org-hero">
         <div class="org-hero__icon" aria-hidden="true">🔗</div>
         <h2>ربط حسابك بخادم المؤسسة</h2>
-        <p class="muted">تم التحقق من هويتك. اكتب اسم المستخدم ورمز الربط الذي أعطاك إياه المدير (صالح 48 ساعة).</p>
+        <p class="muted">تم التحقق من هويتك. اكتب رمز الربط الذي أعطاك إياه المسؤول لتبدأ مزامنة بياناتك. يمكنك أيضاً كتابته لاحقاً من الإعدادات ← الشبكة.</p>
       </div>
       <form class="card org-form" id="link-form">
         ${message ? `<p class="status status--err">${esc(message)}</p>` : ''}
-        ${userField('lk-user', 'اسم المستخدم على الخادم')}
         ${field('lk-code', 'رمز الربط', 'type="text" dir="ltr" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" required')}
         <button class="btn" id="lk-go" type="submit">ربط الحساب</button>
         <p class="status" id="lk-msg" role="status"></p>
-        <div class="row"><button type="button" class="link-btn" id="lk-out">الدخول بحساب آخر</button></div>
+        <div class="row"><a class="link-btn" href="#/chats">لاحقاً: إلى التطبيق</a><button type="button" class="link-btn" id="lk-out">الدخول بحساب آخر</button></div>
       </form>
     </div>`;
   const btn = root.querySelector('#lk-go');
   root.querySelector('#link-form').addEventListener('submit', busyButton(btn, async () => {
     const msg = root.querySelector('#lk-msg');
     try {
-      await lanLinkFirebase(root.querySelector('#lk-user').value, root.querySelector('#lk-code').value);
+      await lanLinkFirebase('', root.querySelector('#lk-code').value);
       const s = await session();
       if (!s?.member) { setMsg(msg, 'رُبط الحساب، لكن تعذّر فتح الجلسة. تحقق من الاتصال بخادم المؤسسة.'); return; }
       location.hash = '#/chats';
@@ -223,8 +222,19 @@ async function renderLogin(root, err, firebaseAvailable = true) {
         <button type="button" class="auth-bio" id="li-bio">الدخول بالبصمة</button>
         <p class="status" id="li-msg" role="status"></p>
         <p class="status" id="li-hint" role="status" hidden></p>
-        <div class="row"><button type="button" class="link-btn" id="li-act">لديّ مفتاح تفعيل</button><button type="button" class="link-btn" id="li-forgot">نسيت كلمة المرور؟</button><button type="button" class="link-btn" id="li-hintbtn">تلميح كلمة المرور</button></div>
+        <div class="row"><button type="button" class="link-btn" id="li-reg">تسجيل حساب جديد</button><button type="button" class="link-btn" id="li-act">لديّ مفتاح تفعيل</button><button type="button" class="link-btn" id="li-forgot">نسيت كلمة المرور؟</button><button type="button" class="link-btn" id="li-hintbtn">تلميح كلمة المرور</button></div>
       </form>
+      ${exists ? `<form class="card org-form auth-card" id="reg-form" hidden>
+        <h3 class="auth-h">تسجيل حساب جديد</h3>
+        <p class="muted">اكتب اسم المستخدم الذي أرسله إليك المسؤول، واختر كلمة مرورك بنفسك. التسجيل يحتاج الإنترنت مرة واحدة.</p>
+        ${userField('rg-user', 'اسم المستخدم (من المسؤول)')}
+        ${pwField('rg-pass', 'كلمة المرور (٨ أحرف على الأقل)')}
+        ${pwField('rg-pass2', 'أعد كتابة كلمة المرور')}
+        <label class="pw-show"><input type="checkbox" id="rg-show"><span>إظهار كلمة المرور</span></label>
+        <button class="btn" id="rg-go" type="submit">تسجيل</button>
+        <p class="status" id="rg-msg" role="status"></p>
+        <div class="row"><button type="button" class="link-btn" id="rg-back">لديّ حساب: تسجيل الدخول</button></div>
+      </form>` : ''}
       ${exists && IS_DEV ? '<div class="dev-login"><button type="button" class="dev-login__btn" id="dev-btn" aria-label="أدوات المطوّر: الدخول بحساب تجريبي">DEV</button><div class="dev-login__list" id="dev-list" hidden></div></div>' : ''}
       <form class="card org-form" id="new-form" ${exists ? 'hidden' : ''}>
         ${field('no-org', 'اسم المؤسسة', 'type="text" required maxlength="80"')}
@@ -284,54 +294,84 @@ async function renderLogin(root, err, firebaseAvailable = true) {
   const liUser = root.querySelector('#li-user');
   const keyWrap = root.querySelector('#li-key-wrap');
   keyWrap.hidden = true;
+  // بعد إثبات الهوية في Firebase (دخول أو تسجيل): عنوان الخادم، ثم الكرة الرئيسية
+  const finishLogin = async (user, msgEl) => {
+    const keyField = root.querySelector('#li-key');
+    await setSetting('loginProvider', 'firebase');
+    // عنوان خادم المؤسسة يضبطه المدير مرة في Firebase (config/app.serverUrl)؛ نقرؤه الآن ما دام الإنترنت متوفراً
+    // ونحفظه على الجهاز، فلا يدخل المستخدم الإعدادات أبداً.
+    let serverUrl = '';
+    try { serverUrl = await fetchServerUrl(); } catch { /* يبقى العنوان المحفوظ سابقاً */ }
+    if (/^https?:\/\//.test(serverUrl)) {
+      await setSetting('netServer', serverUrl.replace(/\/+$/, ''));
+      await setSetting('netMode', 'lan');
+    }
+    // الهوية محفوظة: يدخل التطبيق مباشرة، والبيانات تتزامن مع الخادم متى كان الهاتف على شبكة المؤسسة
+    const enterApp = async () => { await setSetting('firebaseBootstrap', true); location.hash = '#/chats'; };
+    if (!(await lanOn().catch(() => false))) return enterApp();
+    // مع الخادم: نبادل الهوية بجلسة خادم دائمة؛ الحساب غير المربوط يُطلب له رمز الربط من المدير
+    try { await ensureLanSession(); }
+    catch (e) {
+      // الحساب غير مربوط بالخادم بعد (A110): يدخل التطبيق، والمزامنة بعد كتابة رمز الربط في الإعدادات ← الشبكة.
+      // الحساب الموقوف يبقى خارج التطبيق برسالته.
+      if (e && e.code === 'auth' && !e.unlinked) { setMsg(msgEl, e.message); return; }
+      // الخادم غير متاح الآن (الهاتف خارج شبكة المؤسسة): ندخل، وتُفتح جلسة الخادم تلقائياً عند الوصول إليه
+      return enterApp();
+    }
+    const s = await session().catch(() => null);
+    if (!s) return enterApp();
+    if (!s?.member) return enterApp();
+    if (s?.member?.role === 'manager') {
+      // حساب المدير بلا مفتاح على هذا الجهاز: نطلبه الآن (بعد التحقق من الدور)
+      await setSetting('managerUser', user);
+      if (keyField.value.trim()) await setSetting('geminiApiKey', keyField.value.trim());
+      // حساب المدير بلا مفتاح على هذا الجهاز: لا نفتح الشاشات قبل أن يُدخله
+      if (!(await getSetting('geminiApiKey', ''))) {
+        keyWrap.hidden = false;
+        keyField.required = true;
+        setMsg(msgEl, 'أدخل مفتاح Gemini لحساب المدير لتكمل. يُحفظ على هذا الجهاز فقط.');
+        return;
+      }
+    }
+    // الجميع يبدأ من الكرة الرئيسية
+    location.hash = '#/chats';
+  };
   root.querySelector('#login-form').addEventListener('submit', busyButton(liBtn, async () => {
     const user = liUser.value.trim();
-    const keyField = root.querySelector('#li-key');
     try {
       // لوحة مفاتيح عربية: حرف عربي في البريد أو اسم المستخدم (مثل ح مكان p) يجعل الدخول يفشل دون سبب ظاهر
       if (/[\u0600-\u06FF]/.test(user)) { setMsg(root.querySelector('#li-msg'), 'البريد أو اسم المستخدم فيه حرف عربي. حوّل لوحة المفاتيح إلى الإنجليزية وأعد كتابته.'); liUser.focus(); return; }
       const password = root.querySelector('#li-pass').value;
       await signInWithFirebase(user, password);
-      await setSetting('loginProvider', 'firebase');
-      // عنوان خادم المؤسسة يضبطه المدير مرة في Firebase (config/app.serverUrl)؛ نقرؤه الآن ما دام الإنترنت متوفراً
-      // ونحفظه على الجهاز، فلا يدخل المستخدم الإعدادات أبداً.
-      let serverUrl = '';
-      try { serverUrl = await fetchServerUrl(); } catch { /* يبقى العنوان المحفوظ سابقاً */ }
-      if (/^https?:\/\//.test(serverUrl)) {
-        await setSetting('netServer', serverUrl.replace(/\/+$/, ''));
-        await setSetting('netMode', 'lan');
-      }
-      // الهوية محفوظة: يدخل التطبيق مباشرة، والبيانات تتزامن مع الخادم متى كان الهاتف على شبكة المؤسسة
-      const enterApp = async () => { await setSetting('firebaseBootstrap', true); location.hash = '#/chats'; };
-      if (!(await lanOn().catch(() => false))) return enterApp();
-      // مع الخادم: نبادل الهوية بجلسة خادم دائمة؛ الحساب غير المربوط يُطلب له رمز الربط من المدير
-      try { await ensureLanSession(); }
-      catch (e) {
-        if (e && e.code === 'auth') return renderLinkAccount(root, e.message);
-        // الخادم غير متاح الآن (الهاتف خارج شبكة المؤسسة): ندخل، وتُفتح جلسة الخادم تلقائياً عند الوصول إليه
-        return enterApp();
-      }
-      const s = await session().catch(() => null);
-      if (!s) return enterApp();
-      if (!s?.member) return renderLinkAccount(root, 'لم يُربط حسابك بخادم المؤسسة بعد.');
-      if (s?.member?.role === 'manager') {
-        // حساب المدير بلا مفتاح على هذا الجهاز: نطلبه الآن (بعد التحقق من الدور)
-        await setSetting('managerUser', user);
-        if (keyField.value.trim()) await setSetting('geminiApiKey', keyField.value.trim());
-        // حساب المدير بلا مفتاح على هذا الجهاز: لا نفتح الشاشات قبل أن يُدخله
-        if (!(await getSetting('geminiApiKey', ''))) {
-          keyWrap.hidden = false;
-          keyField.required = true;
-          setMsg(root.querySelector('#li-msg'), 'أدخل مفتاح Gemini لحساب المدير لتكمل. يُحفظ على هذا الجهاز فقط.');
-          return;
-        }
-      }
-      // الجميع يبدأ من الكرة الرئيسية
-      location.hash = '#/chats';
+      await finishLogin(user, root.querySelector('#li-msg'));
     } catch (e) {
       // الدخول الأول يحتاج الإنترنت (Firebase)؛ بعده يكفي الدخول بالبصمة دون اتصال
       const offline = e?.code === 'NETWORK' || navigator.onLine === false;
       setMsg(root.querySelector('#li-msg'), offline ? 'لا يوجد اتصال بالإنترنت. الدخول أول مرة يحتاج الإنترنت؛ بعده تدخل بالبصمة دون اتصال.' : e.message);
+    }
+  }));
+
+  // التسجيل (A110): المنتسب يكتب اسم المستخدم من المسؤول ويختار كلمة مروره، ثم يدخل التطبيق مباشرة
+  const loginForm = root.querySelector('#login-form'), regForm = root.querySelector('#reg-form');
+  const showReg = (on) => { if (!regForm) return; regForm.hidden = !on; loginForm.hidden = on; (on ? root.querySelector('#rg-user') : liUser).focus(); };
+  root.querySelector('#li-reg')?.addEventListener('click', () => showReg(true));
+  root.querySelector('#rg-back')?.addEventListener('click', () => showReg(false));
+  root.querySelector('#rg-show')?.addEventListener('change', (e) => {
+    for (const id of ['#rg-pass', '#rg-pass2']) root.querySelector(id).type = e.target.checked ? 'text' : 'password';
+  });
+  regForm?.addEventListener('submit', busyButton(root.querySelector('#rg-go'), async () => {
+    const msg = root.querySelector('#rg-msg');
+    const user = root.querySelector('#rg-user').value.trim();
+    const pass = root.querySelector('#rg-pass').value;
+    if (/[\u0600-\u06FF]/.test(user)) { setMsg(msg, 'اسم المستخدم فيه حرف عربي. حوّل لوحة المفاتيح إلى الإنجليزية وأعد كتابته.'); return; }
+    if (user.includes('@')) { setMsg(msg, 'اكتب اسم المستخدم الذي أرسله إليك المسؤول، لا بريداً.'); return; }
+    if (pass !== root.querySelector('#rg-pass2').value) { setMsg(msg, 'كلمتا المرور غير متطابقتين.'); return; }
+    try {
+      await registerWithFirebase(user, pass);
+      await finishLogin(user, msg);
+    } catch (e) {
+      const offline = e?.code === 'NETWORK' || navigator.onLine === false;
+      setMsg(msg, offline ? 'لا يوجد اتصال بالإنترنت. التسجيل يحتاج الإنترنت مرة واحدة.' : e.message);
     }
   }));
 

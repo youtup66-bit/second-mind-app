@@ -150,6 +150,12 @@ export async function mount(root) {
         <button class="text-btn" type="button" id="net-apk-update">فحص وتثبيت تحديث APK</button>
         <p class="status" id="net-apk-update-msg" role="status"></p>
       </div>
+      <div class="org-field" id="net-link-box">
+        <span>رمز الربط (من المسؤول، لتبدأ مزامنة بياناتك مع الخادم)</span>
+        <input id="net-act-code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="رمز الربط">
+        <div class="text-btns"><button class="text-btn" type="button" id="net-activate">ربط الحساب</button></div>
+        <p class="muted" id="net-link-state"></p>
+      </div>
       <div class="org-field" id="net-login-box">
         <span>دخول قديم بكلمة مرور الخادم (للحسابات التي لم تُربط بعد)</span>
         <input id="net-user" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="اسم المستخدم">
@@ -161,13 +167,6 @@ export async function mount(root) {
         <p class="muted" id="net-login-state"></p>
         <div class="text-btns"><button class="text-btn" type="button" id="net-backup">نسخ بيانات هذا الجهاز إلى خادم المؤسسة</button></div>
         <p class="status" id="net-backup-msg" role="status"></p>
-        <details>
-          <summary>ربط Firebase بحساب الخادم (رمز من المدير)</summary>
-          <input id="net-act-user" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="اسم المستخدم">
-          <input id="net-act-code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="رمز الربط (10 أحرف)">
-          <p class="muted">سجّل الدخول عبر Firebase أولاً. رمز الربط لمرة واحدة وصالح لمدة 48 ساعة.</p>
-          <div class="text-btns"><button class="text-btn" type="button" id="net-activate">ربط الحساب</button></div>
-        </details>
       </div>
       <p class="muted">المهام تُحفظ على خادم المؤسسة عند تفعيل «شبكة داخلية» وتسجيل الدخول. المنشورات والمحادثات ما زالت كما هي.</p>
     </section>
@@ -1127,19 +1126,26 @@ async function bindNetwork(root) {
     } catch (err) { show(err.message, false); }
     await loginState();
   });
+  const linkState = async () => {
+    const linked = !!(await getSetting('lanToken', '')) && !!(await getSetting('lanTokenUid', ''));
+    $('#net-link-state').textContent = linked ? 'حسابك مربوط بخادم المؤسسة، والبيانات تتزامن ✓'
+      : await getSetting('lanUnlinked', false) ? 'حسابك غير مربوط بعد: اكتب رمز الربط الذي أعطاك إياه المسؤول.' : '';
+  };
+  await linkState();
   $('#net-activate').addEventListener('click', async () => {
-    const u = $('#net-act-user').value, c = $('#net-act-code').value;
-    if (!u.trim() || !c.trim()) return show('اكتب اسم المستخدم ورمز الربط.', false);
-    show('أفعّل الحساب…');
+    const c = $('#net-act-code').value;
+    if (!c.trim()) return show('اكتب رمز الربط.', false);
+    show('أربط الحساب…');
     try {
-      await lanActivate(u, c);
+      await lanActivate('', c);
       await setSetting('netMode', 'lan');
       mode.value = 'lan';
       await setSetting('loginProvider', 'firebase');
       $('#net-act-code').value = '';
-      show('تم ربط Firebase بحساب الخادم. سيُستخدم رمز Firebase عند الاتصال بالخادم.');
+      show('تم ربط حسابك بخادم المؤسسة، وبدأت المزامنة ✓');
     } catch (err) { show(err.message, false); }
     await loginState();
+    await linkState();
   });
   $('#net-backup').addEventListener('click', async () => {
     const m = $('#net-backup-msg');

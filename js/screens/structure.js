@@ -16,6 +16,7 @@ import { getGroupMessages } from '../storage.js';
 import { groupEvents, groupMembers, countsForPoints, roomPeople } from '../group.js';
 import { mindTabs } from '../staff-nav.js';
 import { IS_DEV } from '../env.js';
+import { lanOn, lanMembers, lanSetDisabled } from '../lan.js';
 
 export const title = 'عقل المؤسسة';
 
@@ -109,6 +110,30 @@ export async function mount(root) {
   const nameOf = (u) => members.find((m) => m.user_id === u)?.display_name || '—';
   const isMember = (u) => members.some((m) => m.user_id === u);
   const typeLabel = (n) => TYPES[n.type].label;
+  // تفعيل الحساب وإيقافه من الكرات (A111): على خادم المؤسسة، لكل منتسب ومسؤول عدا المدير.
+  // الزر مخفي حتى يُعرف الحساب على الخادم؛ لا يظهر دون خادم، ولا للحساب المقفل (يُنشأ بدله حساب جديد).
+  let serverAccounts = null;
+  const accountOf = (who) => (serverAccounts || []).find((a) => (who.uid && a.uid === who.uid) || (who.username && a.username === who.username));
+  async function bindAccountToggle(who) {
+    const b = panel.querySelector('[data-acct]');
+    if (!b) return;
+    if (!serverAccounts) {
+      serverAccounts = (await lanOn().catch(() => false)) ? await lanMembers().catch(() => []) : [];
+    }
+    const acc = accountOf(who);
+    if (!b.isConnected || !acc || acc.role === 'manager' || acc.locked) return;
+    b.hidden = false;
+    b.textContent = acc.disabled ? 'تفعيل الحساب' : 'إيقاف الحساب';
+    b.classList.toggle('is-danger', !acc.disabled);
+    b.onclick = async () => {
+      if (!acc.disabled && !confirm(`إيقاف حساب «${acc.name}»؟ لن يصل إلى خادم المؤسسة حتى تعيد تفعيله.`)) return;
+      b.disabled = true;
+      try { await lanSetDisabled({ username: acc.username }, !acc.disabled); acc.disabled = !acc.disabled; }
+      catch (err) { alert(err.message); }
+      b.disabled = false;
+      bindAccountToggle(who);
+    };
+  }
   const nodeLine = (x) => `${dot(colorOf(x))}<b>${esc(x.name)}</b><small>${typeLabel(x)}${x.parent ? ` · ${esc(pathOf(st, x.parent))}` : ''}</small>`;
 
   // ---- الفرز: نقاط الشهر ومنشورات الأسبوع لكل كرة ----
@@ -406,6 +431,7 @@ export async function mount(root) {
         ${n.id === 'root' ? '<button type="button" data-a="me">حسابك: كلمة المرور والاستعادة</button>' : ''}
         ${n.type !== 'employee' ? '<button type="button" data-a="person-ball">إنشاء كرة</button>' : ''}
         ${n.person ? '<button type="button" data-a="send-link">إرسال رابط</button>' : ''}
+        ${n.person?.username ? '<button type="button" data-acct hidden></button>' : ''}
         ${n.type === 'employee' && !n.person ? '<button type="button" data-a="account-new">إنشاء رابط</button>' : ''}
         ${n.type === 'employee' && (n.extraParents || []).length ? `<div class="struct-report-list"><b>مرتبط أيضاً بـ:</b>${n.extraParents.map((e) => `<div><span>${esc(nodeById(st, e)?.name || '')}</span> <button type="button" class="text-btn text-btn--danger" data-unlink="${esc(e)}">إزالة</button></div>`).join('')}</div>` : ''}
         ${canHaveHead(n.type) ? '<button type="button" data-a="perms">خيارات الإظهار</button>' : ''}
@@ -613,6 +639,7 @@ export async function mount(root) {
       });
     }
     panel.querySelector('#nf-name, #cf-name')?.focus();
+    if (n.person?.username) bindAccountToggle({ username: n.person.username });
     panel.querySelectorAll('[data-link]').forEach((b) => b.addEventListener('click', async () => {
       toggleLink(st, n.id, b.dataset.link);
       await saveStructure(st);
@@ -708,8 +735,10 @@ export async function mount(root) {
         <a href="#/staff?id=${encodeURIComponent(u)}">صفحة الموظف</a>
         <button type="button" data-a="unplace" class="is-danger">إخراج من الهيكل</button>
         <button type="button" data-a="recover">رابط استعادة (نسي كلمة المرور)</button>
+        <button type="button" data-acct hidden></button>
         <button type="button" data-a="delete-account" class="is-danger">حذف الحساب</button>
       </div>`}`;
+    bindAccountToggle({ uid: u, username: members.find((x) => x.user_id === u)?.username });
     panel.querySelectorAll('[data-head]').forEach((b) => b.addEventListener('click', async () => {
       const pl = places.find((x) => x.node === b.dataset.head);
       setHead(st, u, b.dataset.head, !pl.head);

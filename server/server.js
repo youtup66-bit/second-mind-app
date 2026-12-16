@@ -83,6 +83,41 @@ function writeJson(file, data) {
 const users = () => readJson(USERS_FILE, {});
 const allTasks = () => readJson(TASKS_FILE, {});
 
+// ---------- إعدادات المؤسسة ورمز الربط (A110) ----------
+// managerEmail: بريد Gmail لمسؤول القسم (المدير)؛ صاحب هذا البريد وحده يصبح مديراً على الخادم عند دخوله.
+const ORG_FILE = path.join(DATA, 'org-settings.json');
+const orgSettings = () => readJson(ORG_FILE, {});
+const STAFF_DOMAIN = 'staff.example.com'; // المنتسب يسجّل في التطبيق باسم مستخدم يصير بريده username@STAFF_DOMAIN
+const LINK_MAX_FAILS = 10; // بعدها يُقفل الحساب، ويُنشئ المسؤول حساباً جديداً
+// رمز ربط دائم سهل القراءة: 8 أحرف بلا حروف ملتبسة (0/O و1/I). 256 يقبل القسمة على 32 فلا انحياز.
+const LINK_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newLinkCode() {
+  let out = '';
+  for (const b of crypto.randomBytes(8)) out += LINK_ALPHABET[b % LINK_ALPHABET.length];
+  return out;
+}
+const validLinkCode = (c) => /^[A-Z0-9]{6,16}$/.test(c);
+function sameCode(a, b) {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+// يفصل هوية Firebase عن الحساب: تعود مهامه إلى اسم المستخدم فلا تضيع، وتُلغى جلساته. لا يحفظ all (يحفظه المستدعي).
+function unlinkFirebase(all, name) {
+  const rec = all[name];
+  if (!rec || !rec.firebaseUid) return;
+  const uid = rec.firebaseUid;
+  const tasks = allTasks();
+  if (Array.isArray(tasks[uid])) {
+    if (!Array.isArray(tasks[name]) || tasks[name].length === 0) tasks[name] = tasks[uid];
+    else tasks[`${name}.unlinked-${Date.now()}`] = tasks[uid]; // لا نكتب فوق مهام قديمة؛ نحفظ الاثنتين
+    delete tasks[uid];
+    writeJson(TASKS_FILE, tasks);
+  }
+  delete rec.firebaseUid;
+  delete rec.firebaseLink;
+  dropSessions((x) => x.user === name);
+}
+
 // ---------- كلمات المرور ----------
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -333,41 +368,40 @@ async function handleApi(req, res, pathname) {
     catch { return sendJson(res, 200, { ok: true, at: 0 }); }
   }
 
-  // ربط حساب Firebase بحساب المؤسسة مرة واحدة برمز يصدره المدير.
+  // ربط حساب Firebase بحساب المؤسسة برمز الربط الدائم الذي يحفظه المسؤول مع اسم المنتسب (A110).
+  // اسم المستخدم يؤخذ من هوية Firebase نفسها (سجّله المنتسب في التطبيق)، فلا يُستعمل رمز حساب مع هوية شخص آخر.
+  // كل رمز خاطئ يُحسب على الحساب ويُحفظ؛ بعد 10 محاولات يُقفل، ويُنشئ المسؤول حساباً جديداً.
   if (pathname === '/api/link' && req.method === 'POST') {
-    let token;
-    try { token = firebaseBearer(req); }
+    let claims;
+    try { claims = await verifyFirebaseClaims(firebaseBearer(req)); }
     catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
-    let uid;
-    try { uid = await verifyFirebaseToken(token); }
-    catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    const uid = claims.sub;
     const body = await readBody(req, 16 * 1024);
-    const name = String(body.username || '').trim().toLowerCase();
+    const [local, domain] = String(claims.email || '').trim().toLowerCase().split('@');
+    const own = domain === STAFF_DOMAIN ? local : '';
+    const asked = String(body.username || '').trim().toLowerCase();
+    if (own && asked && asked !== own) return sendJson(res, 401, { ok: false, error: 'link_wrong_user' });
+    const name = own || asked;
     const code = String(body.code || '').trim().toUpperCase();
     const all = users();
     const rec = all[name];
-    const failureKey = `link:${uid}:${name}`;
-    const failure = failures.get(failureKey);
-    if (failure && failure.until > Date.now()) return sendJson(res, 429, { ok: false, error: 'locked' });
-    if (!rec || rec.disabled || !code) return sendJson(res, 401, { ok: false, error: 'link_invalid' });
-    if (rec.firebaseUid) {
-      return rec.firebaseUid === uid
-        ? sendJson(res, 200, { ok: true, user: name, uid })
-        : sendJson(res, 409, { ok: false, error: 'link_conflict' });
-    }
+    if (!rec || !code) return sendJson(res, 401, { ok: false, error: 'link_unknown' });
+    if (rec.linkLocked) return sendJson(res, 403, { ok: false, error: 'link_locked' });
+    if (rec.disabled) return sendJson(res, 403, { ok: false, error: 'account_disabled' });
+    if (rec.firebaseUid && rec.firebaseUid !== uid) return sendJson(res, 409, { ok: false, error: 'link_conflict' });
     const existing = Object.entries(all).find(([u, r]) => r.firebaseUid === uid && u !== name);
     if (existing) return sendJson(res, 409, { ok: false, error: 'uid_already_linked' });
-    const pending = rec.firebaseLink && rec.firebaseLink.exp > Date.now() && checkPassword(code, rec.firebaseLink)
-      ? rec.firebaseLink
-      : rec.invite && rec.invite.exp > Date.now() && checkPassword(code, rec.invite.code)
-        ? rec.invite
-        : null;
-    if (!pending) {
-      const n = (failure && failure.until <= Date.now() ? 0 : failure?.n || 0) + 1;
-      failures.set(failureKey, { n, until: n >= 8 ? Date.now() + LOCK_MS : 0 });
-      return sendJson(res, 401, { ok: false, error: 'link_invalid' });
+    const valid = (rec.linkCode && sameCode(code, rec.linkCode)) ||
+      (rec.firebaseLink && rec.firebaseLink.exp > Date.now() && checkPassword(code, rec.firebaseLink)) ||
+      (rec.invite && rec.invite.exp > Date.now() && checkPassword(code, rec.invite.code));
+    if (!valid) {
+      rec.linkFails = (rec.linkFails || 0) + 1;
+      if (rec.linkFails >= LINK_MAX_FAILS) rec.linkLocked = true;
+      all[name] = rec;
+      writeJson(USERS_FILE, all);
+      return sendJson(res, rec.linkLocked ? 403 : 401, { ok: false, error: rec.linkLocked ? 'link_locked' : 'link_invalid', left: Math.max(0, LINK_MAX_FAILS - rec.linkFails) });
     }
-    failures.delete(failureKey);
+    rec.linkFails = 0;
     rec.firebaseUid = uid;
     rec.created = rec.created || Date.now();
     delete rec.hash;
@@ -397,16 +431,23 @@ async function handleApi(req, res, pathname) {
     const uid = claims.sub;
     const body = await readBody(req, 4 * 1024);
     let found = Object.entries(users()).find(([, r]) => r.firebaseUid === uid);
-    // لا رمز ربط: هوية Firebase الصحيحة تكفي. أول دخول لصاحب الهوية يُنشئ حسابه على الخادم تلقائياً؛
-    // إن لم يوجد مدير بعد يصبح هو المدير، وإلا منتسباً يغيّر المدير دوره لاحقاً. المعطّل يبقى مرفوضاً.
+    // المدير (مسؤول القسم) يدخل بحساب Gmail المكتوب في برنامج الإدارة، فيُربط تلقائياً دون رمز.
+    // غيره يبقى غير مربوط حتى يكتب رمز الربط في التطبيق (الإعدادات ← الشبكة).
     if (!found) {
+      const managerEmail = String(orgSettings().managerEmail || '').trim().toLowerCase();
+      const email = String(claims.email || '').trim().toLowerCase();
+      if (!managerEmail || email !== managerEmail) return sendJson(res, 401, { ok: false, error: 'firebase_unlinked' });
       const all = users();
-      const email = String(claims.email || '').trim().toLowerCase().slice(0, 120);
-      const base = (email.split('@')[0] || '').replace(/[^a-z0-9._-]/g, '').slice(0, 28) || 'user';
-      let name = base.length >= 2 ? base : `user${base}`;
-      for (let i = 2; all[name]; i++) name = `${base}${i}`;
-      const hasManager = Object.values(all).some((r) => r.role === 'manager' && !r.disabled);
-      all[name] = { created: Date.now(), name: email || name, role: hasManager ? 'member' : 'manager', node: '', firebaseUid: uid, email };
+      let name = Object.keys(all).find((u) => all[u].role === 'manager' && String(all[u].email || '').toLowerCase() === email);
+      if (!name) {
+        const base = (email.split('@')[0] || '').replace(/[^a-z0-9._-]/g, '').slice(0, 28);
+        name = base.length >= 2 ? base : 'manager';
+        for (let i = 2; all[name]; i++) name = `${base.length >= 2 ? base : 'manager'}${i}`;
+        all[name] = { created: Date.now(), name: email, role: 'manager', node: '', email };
+      }
+      // حساب Firebase جديد للبريد نفسه (أُعيد إنشاؤه): نربط الهوية الجديدة
+      if (all[name].firebaseUid && all[name].firebaseUid !== uid) unlinkFirebase(all, name);
+      all[name].firebaseUid = uid;
       writeJson(USERS_FILE, all);
       found = [name, all[name]];
     }
@@ -531,9 +572,32 @@ async function handleApi(req, res, pathname) {
   // الأعضاء: من لهم حسابات على الخادم وأدوارهم ومكانهم
   if (pathname === '/api/members' && req.method === 'GET') {
     const all = users();
+    // المدير يرى كل الحسابات وحالتها (ليفعّلها أو يوقفها من الكرات)؛ غيره يرى الفعّالة فقط
+    if (roleOf(user) === 'manager') {
+      return sendJson(res, 200, { ok: true, members: Object.entries(all).map(([u, r]) => ({
+        username: u, uid: r.firebaseUid || '', name: r.name || u, role: r.role || 'member', node: r.node || '',
+        linked: !!r.firebaseUid, disabled: !!r.disabled, locked: !!r.linkLocked,
+      })) });
+    }
     return sendJson(res, 200, { ok: true, members: Object.entries(all)
       .filter(([, r]) => (r.hash || r.firebaseUid) && !r.disabled)
       .map(([u, r]) => ({ username: u, name: r.name || u, role: r.role || 'member', node: r.node || '' })) });
+  }
+
+  // تفعيل الحساب وإيقافه من الكرات (A111): للمدير فقط، ولا يُوقف حساب مدير. الإيقاف يُلغي جلساته فوراً.
+  if (pathname === '/api/accounts/disable' && req.method === 'POST') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
+    const body = await readBody(req);
+    const all = users();
+    const uidArg = String(body.uid || '');
+    const name = uidArg ? Object.keys(all).find((u) => all[u].firebaseUid === uidArg) : String(body.username || '').trim().toLowerCase();
+    const rec = name && all[name];
+    if (!rec) return sendJson(res, 404, { ok: false, error: 'لا يوجد حساب على الخادم لهذه الكرة' });
+    if (rec.role === 'manager') return sendJson(res, 403, { ok: false, error: 'لا يُوقف حساب المدير' });
+    rec.disabled = !!body.disabled;
+    writeJson(USERS_FILE, all);
+    if (rec.disabled) dropSessions((x) => x.user === name);
+    return sendJson(res, 200, { ok: true, username: name, disabled: rec.disabled });
   }
 
   if (pathname === '/api/me' && req.method === 'GET') {
@@ -895,35 +959,59 @@ async function handleAdmin(req, res, pathname) {
       disabled: !!r.disabled,
       firebaseLinked: !!r.firebaseUid,
       pendingInvite: !!(r.invite && r.invite.exp > Date.now()),
+      linkCode: r.linkCode || '',
+      linkFails: r.linkFails || 0,
+      linkLocked: !!r.linkLocked,
+      email: r.email || '',
       inviteExp: r.invite ? r.invite.exp : 0,
     })) });
   }
   if (pathname === '/admin/api/users' && req.method === 'POST') {
     const body = await readBody(req);
     const name = String(body.username || '').trim().toLowerCase();
-    if (!/^[a-z0-9._-]{2,32}$/.test(name)) return sendJson(res, 400, { ok: false, error: 'اسم المستخدم بالإنجليزية والأرقام (٢ إلى ٣٢ حرفاً)' });
+    if (!/^[a-z0-9._-]{3,30}$/.test(name)) return sendJson(res, 400, { ok: false, error: 'اسم المستخدم بالإنجليزية والأرقام (٣ إلى ٣٠ حرفاً)' });
     const all = users();
-    if (all[name] && (all[name].hash || all[name].firebaseUid)) return sendJson(res, 409, { ok: false, error: 'هذا الحساب موجود ومفعّل' });
-    const code = crypto.randomBytes(5).toString('hex').toUpperCase(); // ١٠ أحرف، تُعرض مرة واحدة
+    const old = all[name];
+    // الحساب المقفل بعد 10 محاولات يُنشأ من جديد بالاسم نفسه؛ غيره لا يُكتب فوقه إن كان مفعّلاً
+    if (old && !old.linkLocked && (old.hash || old.firebaseUid)) return sendJson(res, 409, { ok: false, error: 'هذا الحساب موجود ومفعّل' });
+    const code = newLinkCode();
     const role = ROLES.includes(body.role) ? body.role : 'member';
     const displayName = String(body.name || name).trim().slice(0, 60);
     const node = String(body.node || '').trim().slice(0, 80);
-    all[name] = { ...(all[name] || { created: Date.now() }), name: displayName, role, node, invite: { code: hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 } };
+    all[name] = { created: Date.now(), name: displayName, role, node, linkCode: code, linkFails: 0 };
     writeJson(USERS_FILE, all);
-    return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
+    return sendJson(res, 200, { ok: true, username: name, code, permanent: true });
   }
-  if (pathname === '/admin/api/users/firebase-link-code' && req.method === 'POST') {
+  // تغيير رمز الربط (من خيارات التعديل): رمز يكتبه المسؤول أو رمز جديد عشوائي. يفصل أي ربط قديم،
+  // فيكتب صاحبه الرمز الجديد في التطبيق. الحساب المقفل لا يُعاد فتحه: يُنشأ حساب جديد.
+  if ((pathname === '/admin/api/users/link-code' || pathname === '/admin/api/users/firebase-link-code') && req.method === 'POST') {
     const body = await readBody(req);
     const name = String(body.username || '').trim().toLowerCase();
     const all = users();
     const rec = all[name];
-    if (!rec || rec.disabled) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود أو معطّل' });
-    if (rec.firebaseUid) return sendJson(res, 409, { ok: false, error: 'الحساب مرتبط بهوية Firebase بالفعل' });
-    const code = crypto.randomBytes(5).toString('hex').toUpperCase();
-    rec.firebaseLink = { ...hashPassword(code), exp: Date.now() + 48 * 3600 * 1000 };
+    if (!rec) return sendJson(res, 404, { ok: false, error: 'الحساب غير موجود' });
+    if (rec.linkLocked) return sendJson(res, 409, { ok: false, error: 'الحساب مقفل بعد 10 محاولات خاطئة. أنشئ حساباً جديداً.' });
+    const wanted = String(body.code || '').trim().toUpperCase();
+    if (wanted && !validLinkCode(wanted)) return sendJson(res, 400, { ok: false, error: 'رمز الربط: 6 إلى 16 حرفاً إنجليزياً كبيراً أو رقماً.' });
+    const code = wanted || newLinkCode();
+    unlinkFirebase(all, name);
+    rec.linkCode = code;
+    rec.linkFails = 0;
+    delete rec.invite;
     all[name] = rec;
     writeJson(USERS_FILE, all);
-    return sendJson(res, 200, { ok: true, username: name, code, hours: 48 });
+    return sendJson(res, 200, { ok: true, username: name, code, permanent: true });
+  }
+  // بريد مسؤول القسم (المدير): يُكتب مرة في برنامج الإدارة
+  if (pathname === '/admin/api/org-settings' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, managerEmail: orgSettings().managerEmail || '' });
+  }
+  if (pathname === '/admin/api/org-settings' && req.method === 'POST') {
+    const body = await readBody(req);
+    const email = String(body.managerEmail || '').trim().toLowerCase();
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return sendJson(res, 400, { ok: false, error: 'اكتب بريداً صحيحاً.' });
+    writeJson(ORG_FILE, { ...orgSettings(), managerEmail: email });
+    return sendJson(res, 200, { ok: true, managerEmail: email });
   }
   // إلغاء ربط Firebase: يُفصل UID عن الحساب، وتعود مهامه إلى مفتاح اسم المستخدم حتى لا تضيع
   // إذا رُبط الحساب لاحقاً بهوية أخرى. بعدها يصدر المدير رمز ربط جديداً.

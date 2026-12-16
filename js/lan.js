@@ -66,6 +66,7 @@ async function firebaseTokenQuick() {
 }
 async function storeSession(data) {
   await setSetting('lanToken', data.token);
+  await deleteSetting('lanUnlinked');
   await setSetting('lanTokenExp', Number(data.exp) || 0);
   await setSetting('lanTokenUid', data.uid || '');
   if (data.user) await setSetting('lanUser', data.user);
@@ -83,7 +84,11 @@ async function exchangeFirebase() {
   const res = await send('POST', '/api/session', { previous }, idToken);
   const data = await res.json().catch(() => ({}));
   if (res.ok && data.ok && data.token) { await storeSession(data); return data.token; }
-  if (data.error === 'firebase_unlinked') throw lanError('سجّل الدخول عبر Firebase ثم اربط الحساب برمز يصدره مدير الخادم.', 'auth');
+  // الحساب غير مربوط بعد (A110): يعمل التطبيق، ولا مزامنة حتى يُكتب رمز الربط في الإعدادات ← الشبكة
+  if (data.error === 'firebase_unlinked') {
+    await setSetting('lanUnlinked', true);
+    throw Object.assign(lanError('حسابك غير مربوط بخادم المؤسسة بعد. اكتب رمز الربط في الإعدادات ← الشبكة.', 'auth'), { unlinked: true });
+  }
   if (data.error === 'account_disabled') { await clearSession(); throw lanError('عُطّل هذا الحساب على خادم المؤسسة. راجع المدير.', 'auth'); }
   return '';
 }
@@ -153,6 +158,7 @@ export async function lanLogin(username, password) {
   await storeSession({ token: data.token, exp: data.exp, uid: '', user: data.user });
   return data.user;
 }
+// اسم المستخدم اختياري: الخادم يأخذه من هوية Firebase نفسها (المنتسب سجّل به في التطبيق)
 export async function lanLinkFirebase(username, code) {
   const token = await firebaseTokenProvider().catch(() => '');
   if (!token) throw new Error('سجّل الدخول عبر Firebase أولاً، ثم أعد ربط الحساب بالخادم.');
@@ -167,7 +173,11 @@ export async function lanLinkFirebase(username, code) {
   if (res.status === 429 || data.error === 'locked') throw new Error('توقفت المحاولات مؤقتاً. انتظر خمس دقائق ثم حاول مجدداً.');
   if (!res.ok || !data.ok) {
     const messages = {
-      link_invalid: 'اسم المستخدم أو رمز الربط غير صحيح، أو انتهت صلاحيته.',
+      link_invalid: `رمز الربط غير صحيح. بقي ${Number(data.left) || 0} ${Number(data.left) > 2 && Number(data.left) < 11 ? 'محاولات' : 'محاولة'} قبل أن يُقفل الحساب.`,
+      link_locked: 'أُقفل الحساب بعد 10 محاولات خاطئة. اطلب من المسؤول إنشاء حساب جديد.',
+      link_unknown: 'اسم المستخدم غير موجود على خادم المؤسسة. تأكد أنك سجّلت بالاسم الذي أرسله إليك المسؤول.',
+      link_wrong_user: 'رمز الربط لحساب آخر غير الحساب الذي سجّلت به.',
+      account_disabled: 'هذا الحساب موقوف على خادم المؤسسة. راجع المسؤول.',
       link_conflict: 'حساب الخادم مرتبط بهوية Firebase أخرى. راجع مدير الخادم.',
       uid_already_linked: 'هوية Firebase هذه مرتبطة بحساب خادم آخر.',
       unauthorized: 'انتهت جلسة Firebase أو تعذّر التحقق منها. سجّل الدخول مجدداً.',
@@ -198,6 +208,9 @@ export async function lanSaveTasks(tasks) {
 }
 
 // ربط حساب الخادم بهوية Firebase برمز لمرة واحدة يصدره المدير
+// تفعيل الحساب وإيقافه من الكرات (A111، للمدير): who = { uid } أو { username }
+export async function lanSetDisabled(who, disabled) { return call('POST', '/api/accounts/disable', { ...who, disabled: !!disabled }); }
+export async function lanMembers() { return (await call('GET', '/api/members')).members || []; }
 export async function lanActivate(username, code) {
   return lanLinkFirebase(username, code);
 }

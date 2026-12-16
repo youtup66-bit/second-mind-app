@@ -3273,20 +3273,15 @@ namespace AqliAdmin
             AddField(editor, "الاسم الظاهر", _accountName, 1, 0);
             AddField(editor, "الكرة / الفرع", _accountNode, 2, 0);
             AddField(editor, "الدور", _accountRole, 3, 0);
-            var create = new Button { Text = "إنشاء حساب ورمز تفعيل", Dock = DockStyle.Fill };
+            var create = new Button { Text = "إنشاء حساب ورمز ربط", Dock = DockStyle.Fill };
             create.Click += async (s, e) => await CreateAccountAsync();
             var update = new Button { Text = "حفظ دور الحساب المحدد", Dock = DockStyle.Fill };
             update.Click += async (s, e) => await UpdateAccountAsync();
             var refresh = new Button { Text = "تحديث القائمة", Dock = DockStyle.Fill };
             refresh.Click += async (s, e) => await LoadUsersAsync();
-            // زر واحد يتغير حسب الحساب المحدد: إصدار رمز ربط، أو إلغاء الربط إن كان مرتبطاً
-            var linkFirebase = new Button { Text = "إصدار رمز ربط Firebase", Dock = DockStyle.Fill };
-            linkFirebase.Click += async (s, e) =>
-            {
-                var selected = _usersGrid.CurrentRow == null ? null : _usersGrid.CurrentRow.Tag as Dictionary<string, object>;
-                if (selected != null && Truth(selected, "firebaseLinked")) await UnlinkFirebaseAsync();
-                else await IssueFirebaseLinkCodeAsync();
-            };
+            // رمز الربط دائم ومثبت مع الحساب (A110)؛ يغيّره المسؤول من هنا، وتغييره يفصل أي ربط قديم
+            var linkFirebase = new Button { Text = "تغيير رمز الربط", Dock = DockStyle.Fill };
+            linkFirebase.Click += async (s, e) => await ChangeLinkCodeAsync();
             _firebaseLinkButton = linkFirebase;
             editor.Controls.Add(create, 0, 2);
             editor.Controls.Add(update, 1, 2);
@@ -3308,6 +3303,7 @@ namespace AqliAdmin
             _usersGrid.Columns.Add("role", "الدور");
             _usersGrid.Columns.Add("node", "الفرع");
             _usersGrid.Columns.Add("firebase", "Firebase");
+            _usersGrid.Columns.Add("code", "رمز الربط");
             _usersGrid.Columns.Add("state", "الحالة");
             _usersGrid.Columns.Add(new DataGridViewButtonColumn { Name = "toggle", HeaderText = "الإجراء", Text = "تفعيل / تعطيل", UseColumnTextForButtonValue = false });
             _usersGrid.SelectionChanged += (s, e) => SelectAccount();
@@ -3318,11 +3314,16 @@ namespace AqliAdmin
             // إعداد Firebase للتطبيق: يُلصق مرة واحدة هنا، فيأخذه كل جهاز يفتح التطبيق من الخادم
             var firebaseConfig = new Button { Text = "إعداد Firebase للتطبيق", Dock = DockStyle.Fill };
             firebaseConfig.Click += async (s, e) => await ConfigureFirebaseAsync();
-            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
+            // بريد Gmail لمسؤول القسم: صاحبه وحده يصبح مديراً على الخادم عند دخوله للتطبيق
+            var managerEmail = new Button { Text = "بريد المدير", Dock = DockStyle.Fill };
+            managerEmail.Click += async (s, e) => await ConfigureManagerEmailAsync();
+            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
             bottom.Controls.Add(_accountStatus, 0, 0);
-            bottom.Controls.Add(firebaseConfig, 1, 0);
+            bottom.Controls.Add(managerEmail, 1, 0);
+            bottom.Controls.Add(firebaseConfig, 2, 0);
             layout.Controls.Add(bottom, 0, 2);
             tab.Controls.Add(layout);
             return tab;
@@ -3348,6 +3349,59 @@ namespace AqliAdmin
                     ". يظهر الدخول عبر Firebase في التطبيق المفتوح من الخادم.";
             }
             catch (Exception ex) { _accountStatus.Text = ex.Message; }
+        }
+
+        private async Task ConfigureManagerEmailAsync()
+        {
+            try
+            {
+                var current = await ApiAsync("/admin/api/org-settings", HttpMethod.Get, null, true);
+                var text = PromptLine("بريد المدير",
+                    "بريد Gmail لمسؤول القسم (أعلى سلطة). صاحب هذا البريد وحده يصبح مديراً على الخادم عند دخوله للتطبيق، دون رمز ربط.",
+                    StringValue(current, "managerEmail"));
+                if (text == null) return;
+                var saved = await ApiAsync("/admin/api/org-settings", HttpMethod.Post,
+                    new Dictionary<string, object> { { "managerEmail", text.Trim() } }, true);
+                var email = StringValue(saved, "managerEmail");
+                _accountStatus.Text = String.IsNullOrEmpty(email) ? "حُذف بريد المدير." : "حُفظ بريد المدير: " + email;
+            }
+            catch (Exception ex) { _accountStatus.Text = ex.Message; }
+        }
+
+        private string PromptLine(string caption, string intro, string value)
+        {
+            using (var dialog = new Form())
+            using (var label = new Label())
+            using (var input = new TextBox())
+            using (var ok = new Button())
+            using (var cancel = new Button())
+            {
+                dialog.Text = caption;
+                dialog.Size = new Size(520, 190);
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.RightToLeft = RightToLeft.Yes;
+                dialog.RightToLeftLayout = true;
+                label.Text = intro;
+                label.Dock = DockStyle.Top;
+                label.Height = 56;
+                input.Text = value ?? "";
+                input.RightToLeft = RightToLeft.No;
+                input.Dock = DockStyle.Top;
+                ok.Text = "حفظ";
+                ok.DialogResult = DialogResult.OK;
+                cancel.Text = "إلغاء";
+                cancel.DialogResult = DialogResult.Cancel;
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 42 };
+                buttons.Controls.Add(ok);
+                buttons.Controls.Add(cancel);
+                dialog.Controls.Add(input);
+                dialog.Controls.Add(label);
+                dialog.Controls.Add(buttons);
+                ApplyWindowsTheme(dialog);
+                dialog.AcceptButton = ok;
+                dialog.CancelButton = cancel;
+                return dialog.ShowDialog(this) == DialogResult.OK ? input.Text : null;
+            }
         }
 
         private string PromptMultiline(string caption, string intro)
@@ -3730,8 +3784,10 @@ namespace AqliAdmin
                 {
                     var user = item as Dictionary<string, object>;
                     if (user == null) continue;
-                    var state = Truth(user, "disabled") ? "معطّل" : Truth(user, "active") ? "مفعّل" : Truth(user, "pendingInvite") ? "بانتظار التفعيل" : "غير مفعّل";
-                    var row = _usersGrid.Rows.Add(StringValue(user, "username"), StringValue(user, "name"), NodeType(StringValue(user, "role")), StringValue(user, "node"), Truth(user, "firebaseLinked") ? "مرتبط" : "غير مرتبط", state,
+                    var state = Truth(user, "linkLocked") ? "مقفل (أنشئ حساباً جديداً)" : Truth(user, "disabled") ? "موقوف" : Truth(user, "active") ? "مفعّل" : "بانتظار الربط";
+                    var fails = Convert.ToInt32(StringValue(user, "linkFails") == "" ? "0" : StringValue(user, "linkFails"));
+                    var code = StringValue(user, "linkCode") + (fails > 0 ? "  (محاولات خاطئة: " + fails + " من 10)" : "");
+                    var row = _usersGrid.Rows.Add(StringValue(user, "username"), StringValue(user, "name"), NodeType(StringValue(user, "role")), StringValue(user, "node"), Truth(user, "firebaseLinked") ? "مرتبط" : "غير مرتبط", code, state,
                         Truth(user, "disabled") ? "تفعيل" : "تعطيل");
                     _usersGrid.Rows[row].Tag = user;
                 }
@@ -3751,8 +3807,7 @@ namespace AqliAdmin
             var role = StringValue(user, "role");
             _accountRole.SelectedItem = role;
             if (_accountRole.SelectedIndex < 0) _accountRole.SelectedIndex = 3;
-            if (_firebaseLinkButton != null)
-                _firebaseLinkButton.Text = Truth(user, "firebaseLinked") ? "إلغاء ربط Firebase" : "إصدار رمز ربط Firebase";
+
         }
 
         private async Task UnlinkFirebaseAsync()
@@ -3790,28 +3845,30 @@ namespace AqliAdmin
                     { "role", Convert.ToString(_accountRole.SelectedItem ?? "member") }
                 }, true);
                 MessageBox.Show(this, "اسم المستخدم: " + StringValue(result, "username") + Environment.NewLine +
-                    "رمز الربط (يظهر مرة واحدة): " + StringValue(result, "code") + Environment.NewLine +
-                    "صالح لمدة ٤٨ ساعة. سجّل الدخول عبر Firebase ثم أدخل الرمز في إعدادات الشبكة بالتطبيق.", "حساب جديد", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    "رمز الربط الدائم: " + StringValue(result, "code") + Environment.NewLine + Environment.NewLine +
+                    "أرسل للمنتسب اسم المستخدم. يسجّل في التطبيق ويختار كلمة مروره، ثم يكتب رمز الربط في الإعدادات ← الشبكة لتبدأ المزامنة." + Environment.NewLine +
+                    "الرمز يبقى ظاهراً في قائمة الحسابات، وتغيّره من «تغيير رمز الربط».", "حساب جديد", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 await LoadUsersAsync();
             }
             catch (Exception ex) { _accountStatus.Text = ex.Message; }
         }
 
-        private async Task IssueFirebaseLinkCodeAsync()
+        private async Task ChangeLinkCodeAsync()
         {
             if (_usersGrid.CurrentRow == null) { _accountStatus.Text = "اختر حساباً من القائمة أولاً."; return; }
             var user = _usersGrid.CurrentRow.Tag as Dictionary<string, object>;
             if (user == null) return;
+            var username = StringValue(user, "username");
+            var text = PromptLine("تغيير رمز الربط",
+                "رمز جديد للحساب " + username + " (6 إلى 16 حرفاً إنجليزياً أو رقماً)، أو اتركه فارغاً لرمز عشوائي." +
+                (Truth(user, "firebaseLinked") ? " الحساب مرتبط الآن: سيُفصل حتى يكتب صاحبه الرمز الجديد." : ""), "");
+            if (text == null) return;
             try
             {
-                var result = await ApiAsync("/admin/api/users/firebase-link-code", HttpMethod.Post,
-                    new Dictionary<string, object> { { "username", StringValue(user, "username") } }, true);
-                MessageBox.Show(this,
-                    "اسم المستخدم: " + StringValue(result, "username") + Environment.NewLine +
-                    "رمز ربط Firebase (يظهر مرة واحدة): " + StringValue(result, "code") + Environment.NewLine +
-                    "صالح لمدة 48 ساعة. أدخله في التطبيق بعد تسجيل الدخول عبر Firebase.",
-                    "ربط حساب Firebase", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                var result = await ApiAsync("/admin/api/users/link-code", HttpMethod.Post,
+                    new Dictionary<string, object> { { "username", username }, { "code", text.Trim().ToUpperInvariant() } }, true);
                 await LoadUsersAsync();
+                _accountStatus.Text = "رمز الربط الجديد للحساب " + username + ": " + StringValue(result, "code");
             }
             catch (Exception ex) { _accountStatus.Text = ex.Message; }
         }

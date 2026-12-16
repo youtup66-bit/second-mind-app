@@ -81,7 +81,9 @@ export async function mountMode(root, mode) {
     // وتظهر بيانات المؤسسة عند الاتصال بخادمها (لا عوائق أمام ضبط الخادم)
     if (await getSetting('firebaseBootstrap', false)) {
       const addr = await getSetting('netServer', '');
-      const note = `غير متصل بخادم المؤسسة${addr ? ` (${addr})` : ''}. تظهر بيانات المؤسسة عند الاتصال بشبكتها؛ ويُضبط العنوان من الإعدادات ← الشبكة.`;
+      const note = await getSetting('lanUnlinked', false)
+        ? 'حسابك غير مربوط بخادم المؤسسة بعد. اكتب رمز الربط الذي أعطاك إياه المسؤول في الإعدادات ← الشبكة لتبدأ المزامنة.'
+        : `غير متصل بخادم المؤسسة${addr ? ` (${addr})` : ''}. تظهر بيانات المؤسسة عند الاتصال بشبكتها؛ ويُضبط العنوان من الإعدادات ← الشبكة.`;
       if (!groupsView0()) return mountList(root, { member: { role: 'guest' }, org: {}, offline: true }, note, mode, tab);
     }
     root.innerHTML = `<div class="org"><div class="org-hero"><div class="org-hero__icon" aria-hidden="true">💬</div>

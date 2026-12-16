@@ -245,6 +245,21 @@ export async function signInWithFirebase(username, password) {
   return { user: { id: user.uid, email: user.email || '' } };
 }
 
+// تسجيل المنتسب (A110): يكتب اسم المستخدم الذي أرسله إليه المسؤول ويختار كلمة مروره بنفسه.
+// يُنشئ هوية Firebase فقط؛ الربط بحساب الخادم لاحقاً برمز الربط من الإعدادات ← الشبكة.
+export async function registerWithFirebase(username, password) {
+  checkPassword(password);
+  const email = toEmail(username);
+  const { auth, A } = await api();
+  if (!A.browserLocalPersistence) throw new CloudError('هذا الجهاز لا يدعم حفظ جلسة Firebase.', 'NO_PERSISTENCE');
+  await run(() => A.setPersistence(auth, A.browserLocalPersistence));
+  await run(() => A.createUserWithEmailAndPassword(auth, email, password));
+  await lanLogout().catch(() => {});
+  cacheRole(null);
+  await setSettingsAccount(null);
+  return { user: { id: auth.currentUser.uid, email } };
+}
+
 // عنوان خادم المؤسسة المحفوظ في Firebase (config/app.serverUrl): يُقرأ عند الدخول بالإنترنت ويُحفظ على الجهاز،
 // فلا يضبطه المستخدم بنفسه. يعيد '' إن لم يُضبط.
 export async function fetchServerUrl() {
