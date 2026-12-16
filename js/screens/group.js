@@ -69,8 +69,10 @@ export async function mountMode(root, mode) {
   const s = await session().catch(() => null);
   if (!root.isConnected) return;
   if (!s?.member) {
+    // دخل بالإنترنت ولم تُفتح جلسة الخادم بعد (الهاتف خارج شبكة المؤسسة)
+    const waiting = await getSetting('firebaseBootstrap', false);
     root.innerHTML = `<div class="org"><div class="org-hero"><div class="org-hero__icon" aria-hidden="true">💬</div>
-      <h2>منشورات الأعمال</h2><p class="muted">ادخل إلى المؤسسة أولاً.</p></div>
+      <h2>${waiting ? 'بانتظار خادم المؤسسة' : 'منشورات الأعمال'}</h2><p class="muted">${waiting ? 'دخولك محفوظ. اتصل بشبكة المؤسسة لتظهر الكرة الرئيسية وبيانات المؤسسة.' : 'ادخل إلى المؤسسة أولاً.'}</p></div>
       <a class="btn org-wide" href="#/org">الدخول إلى المؤسسة</a></div>`;
     return;
   }

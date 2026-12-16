@@ -71,6 +71,8 @@ export async function mount(root) {
   // بلا مساعد: محادثة عادية مثل واتساب، دون شخصية ولا انسدال
   // تطبيق مؤسسة: محادثة عادية مثل واتساب دائماً، بلا شخصية مرسومة (الذكاء كما هو)
   const plain = true;
+  // في المؤسسة يُفتح المساعد من الكرة الرئيسية: زر رجوع إليها
+  const backToOrb = !!(await getSetting('orgRole', null)) || !!(await getSetting('firebaseBootstrap', false));
 
   await initConvs();
   root.innerHTML = `
@@ -79,6 +81,7 @@ export async function mount(root) {
         <button type="button" class="conv-bar__btn" id="conv-new" aria-label="محادثة جديدة"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
         <span class="conv-bar__title" id="conv-title"></span>
         <button type="button" class="conv-bar__btn" id="conv-menu" aria-label="المحادثات السابقة"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        ${backToOrb ? '<a class="conv-bar__btn" id="conv-back" href="#/chats" aria-label="رجوع إلى الكرة الرئيسية"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>' : ''}
       </div>
       <div class="conv-sheet" id="conv-sheet" hidden><ul class="conv-list" id="conv-list"></ul><a class="conv-settings" href="#/settings">⚙ الإعدادات والدخول إلى المؤسسة</a></div>
       <header class="wa-head" id="wa-head" hidden>

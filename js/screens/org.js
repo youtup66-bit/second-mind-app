@@ -183,7 +183,7 @@ function renderLinkAccount(root, message = '') {
       await lanLinkFirebase(root.querySelector('#lk-user').value, root.querySelector('#lk-code').value);
       const s = await session();
       if (!s?.member) { setMsg(msg, 'رُبط الحساب، لكن تعذّر فتح الجلسة. تحقق من الاتصال بخادم المؤسسة.'); return; }
-      location.hash = s.member.role === 'manager' ? '#/structure' : '#/group';
+      location.hash = '#/chats';
     } catch (e) { setMsg(msg, e.message); }
   }));
   root.querySelector('#lk-out').addEventListener('click', async () => { await signOut(); reload(); });
@@ -311,7 +311,7 @@ async function renderLogin(root, err, firebaseAvailable = true) {
         await setSetting('netMode', 'lan');
       }
       // الهوية محفوظة: يدخل التطبيق مباشرة، والبيانات تتزامن مع الخادم متى كان الهاتف على شبكة المؤسسة
-      const enterApp = async () => { await setSetting('firebaseBootstrap', true); location.hash = '#/home'; };
+      const enterApp = async () => { await setSetting('firebaseBootstrap', true); location.hash = '#/chats'; };
       if (!(await lanOn().catch(() => false))) return enterApp();
       // مع الخادم: نبادل الهوية بجلسة خادم دائمة؛ الحساب غير المربوط يُطلب له رمز الربط من المدير
       try { await ensureLanSession(); }
@@ -335,7 +335,8 @@ async function renderLogin(root, err, firebaseAvailable = true) {
           return;
         }
       }
-      location.hash = s?.member?.role === 'manager' ? '#/structure' : '#/group';
+      // الجميع يبدأ من الكرة الرئيسية
+      location.hash = '#/chats';
     } catch (e) {
       // الدخول الأول يحتاج الإنترنت (Firebase)؛ بعده يكفي الدخول بالبصمة دون اتصال
       const offline = e?.code === 'NETWORK' || navigator.onLine === false;

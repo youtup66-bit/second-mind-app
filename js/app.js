@@ -62,8 +62,8 @@ async function navigate() {
   const hasExplicitRoute = Boolean(location.hash);
   // رئيس القسم يبدأ من المحادثات (المساعد كرة فيها)، والموظف من الأعمال
   let name = location.hash.replace(/^#\//, '').split('?')[0] || (role === 'employee' ? 'chats' : role === 'manager' ? 'chats' : 'org');
-  // جلسة Firebase المحفوظة تسمح بفتح التطبيق دون إجبار المستخدم على شاشة ربط الخادم.
-  if (!hasExplicitRoute && name === 'org' && await getSetting('firebaseBootstrap', false)) name = 'home';
+  // جلسة Firebase المحفوظة: يفتح التطبيق على الكرة الرئيسية دون إجبار المستخدم على شاشة ربط الخادم.
+  if (!hasExplicitRoute && name === 'org' && await getSetting('firebaseBootstrap', false)) name = 'chats';
   // «الأعمال» صارت جزءاً من المحادثات: الروابط القديمة تُحوَّل إليها مع المجموعة المفتوحة
   if (name === 'group') {
     const q = location.hash.split('?')[1];
