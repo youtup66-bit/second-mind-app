@@ -3,7 +3,7 @@ import { PUBLIC_BASE, IS_DEV } from '../env.js';
 import { getSetting, setSetting, deleteSetting } from '../storage.js';
 import { canUpdateApp, startAppUpdate } from '../app-update.js';
 import {
-  cloudConfig, setCloudConfig, clearCloudConfig, session, signInWithFirebase, firebaseIdentity, signOut, createOrg, fetchServerUrl,
+  cloudConfig, clearCloudConfig, session, signInWithFirebase, firebaseIdentity, signOut, createOrg, fetchServerUrl,
   readInvite, joinWithInvite, orgExists, sendReset,
 } from '../cloud.js';
 import { lanOn, ensureLanSession, lanLinkFirebase } from '../lan.js';
@@ -116,30 +116,17 @@ function bindRulesBox(root) {
 
 // ---- أول مرة: لا مؤسسة على هذا الجهاز ----
 function renderSetup(root) {
-  // شاشة الربط تعرض فقط ما يحتاجه المدير: لصق إعداد Firebase (بلا تفاصيل أخرى حمايةً للمؤسسة)
+  // لا واجهة لربط المؤسسة: إعداد الدخول يأتي مع التطبيق نفسه. إن تعذّر تحميله نعرض تنبيهاً وزر إعادة المحاولة فقط
   root.innerHTML = `
     <div class="org">
-      <section class="card">
-        <h3>ربط المؤسسة</h3>
-        <form id="cfg-form" class="org-form">
-          <label class="org-field"><span>لصقة firebaseConfig</span>
-            <textarea id="cfg-text" dir="ltr" rows="7" spellcheck="false" autocomplete="off" required></textarea>
-          </label>
-          <button class="btn" id="cfg-save" type="submit">ربط المؤسسة</button>
-          <p class="status" id="cfg-msg" role="status"></p>
-        </form>
-        <p class="muted">إن فتحت التطبيق من خادم المؤسسة، فيكفي أن يضبط المدير Firebase مرة واحدة من برنامج الإدارة ← الحسابات ← «إعداد Firebase للتطبيق»، ثم أعد تحميل الصفحة.</p>
-      </section>
+      <div class="org-hero">
+        <div class="org-hero__icon" aria-hidden="true">⚠️</div>
+        <h2>تعذّر تحميل إعداد الدخول</h2>
+        <p class="muted">تحقق من اتصال الإنترنت ثم أعد المحاولة.</p>
+      </div>
+      <button type="button" class="btn org-wide" id="cfg-retry">إعادة المحاولة</button>
     </div>`;
-  const btn = root.querySelector('#cfg-save');
-  root.querySelector('#cfg-form').addEventListener('submit', busyButton(btn, async () => {
-    const msg = root.querySelector('#cfg-msg');
-    try {
-      await setCloudConfig(root.querySelector('#cfg-text').value);
-      await orgExists(); // يتحقق من الاتصال ومن تجهيز قاعدة البيانات
-      reload();
-    } catch (e) { setMsg(msg, e.message); }
-  }));
+  root.querySelector('#cfg-retry').addEventListener('click', () => reload());
 }
 
 function renderFirebasePending(root, identity) {
