@@ -1301,8 +1301,8 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 
 /* ---- واجهة الدخول: كرة الذكاء تتنفس، وضوء خلفي معها، وبطاقة زجاجية ---- */
 .auth { position: relative; padding-top: 8px; }
-.auth-hero { position: relative; text-align: center; padding: 22px 0 4px; }
-.auth-glow { position: absolute; left: 50%; top: 120px; width: 380px; height: 380px; margin-left: -190px; margin-top: -190px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, transparent) 0%, transparent 62%); animation: auth-halo 4s ease-in-out infinite; pointer-events: none; }
+.auth-hero { position: relative; text-align: center; padding: 22px 0 4px; overflow-x: clip; overflow-y: visible; }
+.auth-glow { position: absolute; left: 50%; top: 120px; width: min(380px, 92vw); height: min(380px, 92vw); margin-left: calc(min(380px, 92vw) / -2); margin-top: calc(min(380px, 92vw) / -2); border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, transparent) 0%, transparent 62%); animation: auth-halo 4s ease-in-out infinite; pointer-events: none; }
 .auth-orb { position: relative; width: 120px; height: 120px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle at 34% 28%, #e6fff3 0%, #4ade80 20%, #16a34a 58%, #063b28 100%); animation: auth-breathe 4s ease-in-out infinite; }
 .auth-orb svg { opacity: .85; }
 .auth-title { margin: 16px 0 2px; font-size: 1.5rem; font-weight: 800; }
