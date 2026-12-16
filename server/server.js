@@ -284,7 +284,10 @@ function firebaseBearer(req) {
   return m[1];
 }
 // يتحقق من توقيع رمز Firebase ومشروعه، ويُعيد معرّف المستخدم (uid)
-async function verifyFirebaseToken(token) {
+// يعيد UID صاحب الرمز (للاستعمالات التي لا تحتاج غيره)
+async function verifyFirebaseToken(token) { return (await verifyFirebaseClaims(token)).sub; }
+// يتحقق من رمز Firebase ويعيد محتواه (sub والبريد...)
+async function verifyFirebaseClaims(token) {
   const parts = String(token || '').split('.');
   if (parts.length !== 3) throw new Error('bad token');
   const [h, p, sig] = parts;
@@ -306,7 +309,7 @@ async function verifyFirebaseToken(token) {
       payload.exp - payload.iat > 3900 || payload.auth_time > now + 300 || payload.auth_time > payload.iat + 300 ||
       typeof payload.sub !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(payload.sub) ||
       (payload.user_id !== undefined && payload.user_id !== payload.sub)) throw new Error('claims');
-  return payload.sub;
+  return payload;
 }
 const backupFile = (uid) => path.join(DATA, 'backups', `${uid.replace(/[^A-Za-z0-9_-]/g, '')}.json`);
 
@@ -388,12 +391,25 @@ async function handleApi(req, res, pathname) {
   // مبادلة هوية Firebase بجلسة خادم طويلة (30 يوماً): الدخول الأول يحتاج الإنترنت، ثم يعمل التطبيق على
   // الشبكة الداخلية دونه. يجددها التطبيق كلما توفر الإنترنت؛ previous (اختياري) هي الجلسة القديمة فتُلغى.
   if (pathname === '/api/session' && req.method === 'POST') {
-    let uid;
-    try { uid = await verifyFirebaseToken(firebaseBearer(req)); }
+    let claims;
+    try { claims = await verifyFirebaseClaims(firebaseBearer(req)); }
     catch { return sendJson(res, 401, { ok: false, error: 'unauthorized' }); }
+    const uid = claims.sub;
     const body = await readBody(req, 4 * 1024);
-    const found = Object.entries(users()).find(([, r]) => r.firebaseUid === uid);
-    if (!found) return sendJson(res, 401, { ok: false, error: 'firebase_unlinked' });
+    let found = Object.entries(users()).find(([, r]) => r.firebaseUid === uid);
+    // لا رمز ربط: هوية Firebase الصحيحة تكفي. أول دخول لصاحب الهوية يُنشئ حسابه على الخادم تلقائياً؛
+    // إن لم يوجد مدير بعد يصبح هو المدير، وإلا منتسباً يغيّر المدير دوره لاحقاً. المعطّل يبقى مرفوضاً.
+    if (!found) {
+      const all = users();
+      const email = String(claims.email || '').trim().toLowerCase().slice(0, 120);
+      const base = (email.split('@')[0] || '').replace(/[^a-z0-9._-]/g, '').slice(0, 28) || 'user';
+      let name = base.length >= 2 ? base : `user${base}`;
+      for (let i = 2; all[name]; i++) name = `${base}${i}`;
+      const hasManager = Object.values(all).some((r) => r.role === 'manager' && !r.disabled);
+      all[name] = { created: Date.now(), name: email || name, role: hasManager ? 'member' : 'manager', node: '', firebaseUid: uid, email };
+      writeJson(USERS_FILE, all);
+      found = [name, all[name]];
+    }
     const [name, rec] = found;
     if (rec.disabled) return sendJson(res, 403, { ok: false, error: 'account_disabled' });
     const previous = String(body.previous || '');
