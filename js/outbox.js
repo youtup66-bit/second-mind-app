@@ -61,7 +61,17 @@ export async function pullStructure() {
     const res = await fetch(`${base}/api/structure`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
     if (!res.ok) return;
     const { structure } = await res.json();
-    if (!structure || !structure.savedAt) return;
+    if (!structure || !structure.savedAt) {
+      // الخادم بلا هيكل بعد (أول ربط): جهاز المدير يرفع نسخته الموجودة، فلا يبقى الهيكل على الجهاز وحده
+      if ((await getSetting('orgRole', null)) === 'manager') {
+        const local = await getSetting('orgStructure', null);
+        if (local?.nodes?.length) {
+          await setSetting('orgStructureAt', Date.now());
+          await enqueue('structure', { ...local, savedAt: undefined });
+        }
+      }
+      return;
+    }
     const mine = Number(await getSetting('orgStructureAt', 0)) || 0;
     if (structure.savedAt <= mine) return; // نسختنا أحدث أو مساوية
     const { savedAt, savedBy, ...clean } = structure;
