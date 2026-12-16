@@ -8,10 +8,10 @@
 <meta name="theme-color" content="#0b1020">
 <meta name="mobile-web-app-capable" content="yes">
 <style>
-  :root { --bg:#0b1020; --card:#151b2e; --text:#e8ecf7; --muted:#8a94b2; --accent:#7c5cff; --ok:#3ddc97; --err:#ff6b7a; }
+  :root { --bg:#06140f; --card:#0d211a; --text:#e6f4ee; --muted:#8fb0a3; --accent:#1fa463; --ok:#3ddc97; --err:#ff6b7a; --line:#ffffff14; }
   @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg:#f4f6fb; --card:#fff; --text:#1b2140; --muted:#6b7591; } }
   body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,Tahoma,sans-serif; }
-  main { max-width:720px; margin:0 auto; padding:20px 16px; }
+  main { max-width:1000px; margin:0 auto; padding:20px 16px; }
   h1 { font-size:20px; margin:0 0 16px; }
   .card { background:var(--card); border-radius:14px; padding:16px; margin-bottom:12px; }
   .row { display:flex; justify-content:space-between; gap:12px; padding:8px 0; border-bottom:1px solid #00000015; }
@@ -26,11 +26,36 @@
   h2.sec { font-size:16px; margin:0 0 8px; }
   .btn-sm { padding:6px 10px; font-size:14px; }
   .pill { font-size:13px; padding:2px 8px; border-radius:999px; background:#00000012; }
+  select { width:100%; box-sizing:border-box; padding:10px; border-radius:10px; border:1px solid #00000022; background:var(--bg); color:var(--text); font-size:15px; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; }
+  .tabs button { background:var(--card); color:var(--muted); }
+  .tabs button.on { background:var(--accent); color:#fff; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px; }
+  .grid label { display:flex; flex-direction:column; gap:4px; font-size:14px; color:var(--muted); }
+  .ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  .danger { background:#b03a48; }
+  .head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .codebox { margin-top:12px; padding:12px; border-radius:12px; background:#00000025; }
+  .big { font-size:26px; font-weight:700; letter-spacing:3px; margin:6px 0; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:8px 6px; border-bottom:1px solid var(--line); text-align:right; vertical-align:middle; }
+  th { color:var(--muted); font-weight:600; }
+  td select { padding:6px; font-size:14px; }
+  .acts { display:flex; gap:6px; flex-wrap:wrap; }
+  .code { font-weight:700; letter-spacing:1px; }
+  .warn { color:#ffb347; }
+  .tree ul { list-style:none; margin:0; padding-right:18px; border-right:1px dashed var(--line); }
+  .tree > ul { padding-right:0; border-right:0; }
+  .tree li { padding:4px 0; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-left:6px; vertical-align:middle; }
+  .tag { font-size:12px; color:var(--muted); margin-right:6px; }
+  .who { font-size:13px; color:var(--ok); margin-right:6px; }
+  .tablewrap { overflow-x:auto; }
 </style>
 </head>
 <body>
 <main>
-  <h1>لوحة إدارة خادم عقلي الثاني</h1>
+  <h1>إدارة خادم قسم الاتصالات</h1>
 
   <section id="login" class="card">
     <p class="muted">أدخل كلمة سر اللوحة. تعمل اللوحة من هذا الكمبيوتر فقط.</p>
@@ -40,23 +65,58 @@
   </section>
 
   <section id="panel" class="hidden">
-    <div class="card" id="status"></div>
-    <div class="card">
-      <h2 class="sec">حسابات الشبكة الداخلية (للمهام فقط)</h2>
-      <p class="muted">هذه الحسابات تعمل على خادم الكمبيوتر فقط لمهام الشبكة الداخلية. أما حسابات الموظفين في المؤسسة فتُنشأ من تطبيق المدير عبر دعوة Firebase.</p>
-      <input id="nu" dir="ltr" autocapitalize="none" placeholder="اسم المستخدم (إنجليزي)">
-      <div style="margin-top:10px"><button id="mk" type="button">إنشاء رمز التفعيل</button></div>
-      <div id="codebox" class="hidden" style="margin-top:12px">
-        <p class="muted" style="margin:0">رمز التفعيل لـ <b id="cuser" class="ltr"></b> (يظهر مرة واحدة):</p>
-        <p id="ccode" class="ltr" style="font-size:24px;font-weight:700;letter-spacing:2px;margin:8px 0"></p>
-        <button id="cp" type="button" style="background:#555">نسخ الرمز</button>
+    <nav class="tabs" id="tabs">
+      <button type="button" data-tab="t-accounts" class="on">الحسابات</button>
+      <button type="button" data-tab="t-structure">الهيكل</button>
+      <button type="button" data-tab="t-org">المؤسسة</button>
+      <button type="button" data-tab="t-system">النظام</button>
+    </nav>
+
+    <section id="t-accounts" class="tab">
+      <div class="card">
+        <h2 class="sec">حساب جديد</h2>
+        <p class="muted">أرسل للمنتسب <b>اسم المستخدم</b> فقط: يسجّل في التطبيق ويختار كلمة مروره، ثم يكتب <b>رمز الربط</b> في الإعدادات ← الشبكة لتبدأ المزامنة. الرمز دائم ويبقى ظاهراً هنا.</p>
+        <div class="grid">
+          <label>اسم المستخدم (إنجليزي)<input id="nu" dir="ltr" autocapitalize="none" spellcheck="false" placeholder="ahmed.ali"></label>
+          <label>الاسم الظاهر<input id="nn" placeholder="أحمد علي"></label>
+          <label>الدور<select id="nr"></select></label>
+          <label>الكرة<select id="nk"></select></label>
+        </div>
+        <div style="margin-top:10px"><button id="mk" type="button">إنشاء حساب ورمز ربط</button></div>
+        <div id="codebox" class="codebox hidden">
+          <p class="muted" style="margin:0">اسم المستخدم <b id="cuser" class="ltr"></b> · رمز الربط:</p>
+          <p id="ccode" class="ltr big"></p>
+          <button id="cp" type="button" class="btn-sm ghost">نسخ الرمز</button>
+        </div>
+        <p id="cmsg" class="status"></p>
       </div>
-      <p id="cmsg" class="status"></p>
-    </div>
-    <div class="card">
-      <h2 class="sec">حسابات الشبكة الداخلية</h2>
-      <div id="users" class="muted">...</div>
-    </div>
+      <div class="card">
+        <div class="head"><h2 class="sec">الحسابات <small id="ucount" class="muted"></small></h2><button id="ureload" type="button" class="btn-sm ghost">تحديث</button></div>
+        <div id="users" class="muted">...</div>
+        <p id="umsg2" class="status"></p>
+      </div>
+    </section>
+
+    <section id="t-structure" class="tab hidden">
+      <div class="card">
+        <div class="head"><h2 class="sec">الهيكل على الخادم</h2><button id="sreload" type="button" class="btn-sm ghost">تحديث</button></div>
+        <p class="muted">يبنيه المدير في التطبيق، ويُرسل إلى الخادم تلقائياً. هنا للعرض.</p>
+        <div id="tree" class="muted">...</div>
+      </div>
+    </section>
+
+    <section id="t-org" class="tab hidden">
+      <div class="card">
+        <h2 class="sec">بريد المدير (مسؤول القسم)</h2>
+        <p class="muted">صاحب بريد Gmail هذا وحده يصبح مديراً على الخادم عند دخوله للتطبيق، دون رمز ربط.</p>
+        <input id="me" dir="ltr" type="email" autocomplete="off" placeholder="name@gmail.com">
+        <div style="margin-top:10px"><button id="mesave" type="button">حفظ</button></div>
+        <p id="memsg" class="status"></p>
+      </div>
+    </section>
+
+    <section id="t-system" class="tab hidden">
+      <div class="card" id="status"></div>
     <div class="card">
       <h2 class="sec">التحديث من GitHub</h2>
       <p class="muted">يسحب الكمبيوتر الفرع المختار، بعد نسخة احتياطية، ثم يعيد تشغيل الخادم تلقائياً. الهواتف لا تحتاج إنترنتاً للتحديث.</p>
@@ -75,7 +135,8 @@
       <p id="bmsg" class="status"></p>
       <div id="blist" class="muted" style="margin-top:8px"></div>
     </div>
-    <button id="logout" type="button" style="background:#555">خروج</button>
+    </section>
+    <button id="logout" type="button" class="ghost">خروج</button>
   </section>
 </main>
 <script>
@@ -90,7 +151,7 @@ async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, cache: 'no-store' });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/admin/api/login') { logout(); throw new Error('انتهت الجلسة، سجّل الدخول من جديد.'); }
-  if (!res.ok) throw new Error(data.error === 'bad password' ? 'كلمة السر غير صحيحة.' : 'تعذّر تنفيذ الطلب.');
+  if (!res.ok) throw new Error(data.error === 'bad password' ? 'كلمة السر غير صحيحة.' : (typeof data.error === 'string' && /[\u0600-\u06FF]/.test(data.error) ? data.error : 'تعذّر تنفيذ الطلب.'));
   return data;
 }
 
@@ -113,22 +174,113 @@ async function loadStatus() {
     row('مجلد البيانات', s.dataDir, true);
 }
 
+const ROLES = { manager: 'مدير', head: 'مسؤول', assistant: 'معاون', member: 'منتسب' };
+const TYPES = { dept: ['القسم', '#ffffff'], division: ['شعبة', '#5aa7ff'], unit: ['وحدة', '#ff9a3d'], section: ['قسم وحدة', '#ffd23f'], custom: ['كرة مخصصة', '#c084fc'], personnel: ['الذاتية', '#e2e8f0'], employee: ['كرة موظف', '#3ddc84'] };
+let structure = null, usersList = [];
+const say = (el, text, ok = false) => { el.textContent = text; el.className = 'status ' + (ok ? 'ok' : 'err'); };
+const nodeName = (id) => (structure?.nodes || []).find((n) => n.id === id)?.name || id || '—';
+function nodeOptions(selected = '') {
+  const nodes = structure?.nodes || [];
+  const opts = ['<option value="">— بلا كرة —</option>'].concat(nodes.map((n) => `<option value="${esc(n.id)}"${n.id === selected ? ' selected' : ''}>${esc(n.name)} · ${esc((TYPES[n.type] || [n.type])[0])}</option>`));
+  if (selected && !nodes.some((n) => n.id === selected)) opts.push(`<option value="${esc(selected)}" selected>${esc(selected)}</option>`);
+  return opts.join('');
+}
+const roleOptions = (selected = 'member') => Object.entries(ROLES).map(([v, t]) => `<option value="${v}"${v === selected ? ' selected' : ''}>${t}</option>`).join('');
+
+async function loadStructure() {
+  try { structure = (await api('/admin/api/structure')).structure; } catch { structure = null; }
+  $('#nk').innerHTML = nodeOptions();
+  renderTree();
+}
+function renderTree() {
+  const el = $('#tree');
+  if (!structure?.nodes?.length) { el.innerHTML = 'لا هيكل على الخادم بعد. يُرسل تلقائياً عندما يفتح المدير التطبيق وهو متصل بالخادم.'; return; }
+  const byUid = new Map(usersList.filter((u) => u.uid).map((u) => [u.uid, u]));
+  const peopleIn = (id) => Object.entries(structure.people || {}).flatMap(([uid, p]) => (p.places || []).filter((pl) => pl.node === id).map((pl) => ({ uid, ...pl })));
+  const kids = (id) => structure.nodes.filter((n) => n.parent === id);
+  const item = (n) => {
+    const [label, color] = TYPES[n.type] || [n.type, '#999'];
+    const people = peopleIn(n.id).map((p) => `<span class="who">${esc(byUid.get(p.uid)?.name || 'منتسب')}${p.head ? ' (مسؤول)' : p.assistant ? ' (معاون)' : ''}</span>`).join('');
+    const accounts = usersList.filter((u) => u.node === n.id).map((u) => `<span class="tag">@${esc(u.username)}</span>`).join('');
+    const sub = kids(n.id);
+    return `<li><span class="dot" style="background:${esc(n.color || color)}"></span><b>${esc(n.name)}</b><span class="tag">${esc(label)}</span>${people}${accounts}${sub.length ? `<ul>${sub.map(item).join('')}</ul>` : ''}</li>`;
+  };
+  const roots = structure.nodes.filter((n) => !n.parent || !structure.nodes.some((x) => x.id === n.parent));
+  el.className = 'tree';
+  el.innerHTML = `<ul>${roots.map(item).join('')}</ul><p class="muted">آخر حفظ: ${structure.savedAt ? new Date(structure.savedAt).toLocaleString('ar') : '—'}</p>`;
+}
+
 async function loadUsers() {
   const d = await api('/admin/api/users');
-  if (!d.users.length) { $('#users').textContent = 'لا توجد حسابات بعد.'; return; }
-  $('#users').innerHTML = d.users.map((u) => {
-    const state = u.disabled ? 'معطّل' : u.active ? 'مفعّل' : u.pendingInvite ? 'بانتظار التفعيل' : 'منتهي التفعيل';
-    const btn = u.disabled
-      ? `<button class="btn-sm" data-en="${esc(u.username)}" type="button">تفعيل الحساب</button>`
-      : `<button class="btn-sm" data-dis="${esc(u.username)}" type="button" style="background:#b03a48">تعطيل</button>`;
-    return `<div class="row"><span><b class="ltr">${esc(u.username)}</b> <span class="pill">${state}</span></span>${btn}</div>`;
-  }).join('');
-  document.querySelectorAll('[data-dis],[data-en]').forEach((b) => b.addEventListener('click', async () => {
-    const name = b.dataset.dis || b.dataset.en;
-    await api('/admin/api/users/disable', { method: 'POST', body: JSON.stringify({ username: name, disabled: !!b.dataset.dis }) });
-    loadUsers();
-  }));
+  usersList = d.users || [];
+  $('#ucount').textContent = usersList.length ? `(${usersList.length})` : '';
+  if (!usersList.length) { $('#users').textContent = 'لا توجد حسابات بعد.'; renderTree(); return; }
+  $('#users').className = 'tablewrap';
+  $('#users').innerHTML = `<table><thead><tr><th>الحساب</th><th>الدور</th><th>الكرة</th><th>رمز الربط</th><th>الحالة</th><th></th></tr></thead><tbody>${usersList.map((u) => {
+    const state = u.linkLocked ? '<span class="err">مقفل: أنشئ حساباً جديداً</span>'
+      : u.disabled ? '<span class="err">موقوف</span>'
+      : u.firebaseLinked ? '<span class="ok">مربوط</span>' : '<span class="warn">بانتظار الربط</span>';
+    const code = u.linkCode ? `<span class="ltr code">${esc(u.linkCode)}</span>` : '<span class="muted">—</span>';
+    const fails = u.linkFails ? `<br><small class="warn">محاولات خاطئة: ${u.linkFails} من 10</small>` : '';
+    const isMgr = u.role === 'manager';
+    return `<tr data-u="${esc(u.username)}">
+      <td><b class="ltr">${esc(u.username)}</b><br><small class="muted">${esc(u.name || '')}${u.email && u.email !== u.name ? ' · ' + esc(u.email) : ''}</small></td>
+      <td><select data-role>${roleOptions(u.role)}</select></td>
+      <td><select data-node>${nodeOptions(u.node)}</select></td>
+      <td>${code}${fails}</td>
+      <td>${state}</td>
+      <td><div class="acts">
+        <button type="button" class="btn-sm" data-act="save">حفظ</button>
+        ${u.linkLocked ? '' : '<button type="button" class="btn-sm ghost" data-act="code">تغيير الرمز</button>'}
+        ${isMgr ? '' : `<button type="button" class="btn-sm ${u.disabled ? '' : 'danger'}" data-act="toggle">${u.disabled ? 'تفعيل' : 'إيقاف'}</button>`}
+      </div></td></tr>`;
+  }).join('')}</tbody></table>`;
+  renderTree();
 }
+$('#users').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const tr = b.closest('tr');
+  const name = tr.dataset.u;
+  const u = usersList.find((x) => x.username === name);
+  const msg = $('#umsg2');
+  try {
+    if (b.dataset.act === 'save') {
+      await api('/admin/api/users/role', { method: 'POST', body: JSON.stringify({ username: name, role: tr.querySelector('[data-role]').value, node: tr.querySelector('[data-node]').value }) });
+      say(msg, `حُفظ دور ${name} وكرته ✓`, true);
+    } else if (b.dataset.act === 'code') {
+      const typed = prompt(`رمز ربط جديد لـ ${name} (6 إلى 16 حرفاً إنجليزياً كبيراً أو رقماً)، أو اتركه فارغاً لرمز عشوائي.${u.firebaseLinked ? '\nالحساب مربوط الآن: سيُفصل حتى يكتب صاحبه الرمز الجديد.' : ''}`, '');
+      if (typed === null) return;
+      const r = await api('/admin/api/users/link-code', { method: 'POST', body: JSON.stringify({ username: name, code: typed.trim().toUpperCase() }) });
+      say(msg, `رمز الربط الجديد لـ ${name}: ${r.code}`, true);
+    } else if (b.dataset.act === 'toggle') {
+      if (!u.disabled && !confirm(`إيقاف حساب ${name}؟ لن يصل إلى الخادم حتى تعيد تفعيله.`)) return;
+      await api('/admin/api/users/disable', { method: 'POST', body: JSON.stringify({ username: name, disabled: !u.disabled }) });
+      say(msg, u.disabled ? `فُعّل حساب ${name} ✓` : `أُوقف حساب ${name}`, true);
+    }
+    await loadUsers();
+  } catch (err) { say(msg, err.message); }
+});
+$('#ureload').addEventListener('click', () => loadUsers().catch((e) => say($('#umsg2'), e.message)));
+$('#sreload').addEventListener('click', () => loadStructure().then(loadUsers).catch(() => {}));
+
+async function loadOrg() {
+  const d = await api('/admin/api/org-settings');
+  $('#me').value = d.managerEmail || '';
+}
+$('#mesave').addEventListener('click', async () => {
+  try {
+    const d = await api('/admin/api/org-settings', { method: 'POST', body: JSON.stringify({ managerEmail: $('#me').value.trim() }) });
+    say($('#memsg'), d.managerEmail ? `حُفظ بريد المدير: ${d.managerEmail} ✓` : 'حُذف بريد المدير.', true);
+  } catch (e) { say($('#memsg'), e.message); }
+});
+
+$('#tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tab]');
+  if (!b) return;
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== b.dataset.tab));
+});
 
 async function loadBackups() {
   const d = await api('/admin/api/backups');
@@ -140,7 +292,9 @@ function showPanel() {
   $('#login').classList.add('hidden');
   $('#panel').classList.remove('hidden');
   loadStatus().catch((e) => { $('#status').innerHTML = `<p class="err">${esc(e.message)}</p>`; });
-  loadUsers().catch((e) => { $('#users').textContent = e.message; });
+  $('#nr').innerHTML = roleOptions('member');
+  loadStructure().then(() => loadUsers()).catch((e) => { $('#users').textContent = e.message; });
+  loadOrg().catch(() => {});
   loadBackups().catch(() => {});
   loadUpdates().catch((e) => { $('#upd').textContent = e.message; });
 }
@@ -167,11 +321,12 @@ $('#mk').addEventListener('click', async () => {
   const name = $('#nu').value.trim();
   $('#cmsg').textContent = ''; $('#codebox').classList.add('hidden');
   if (!name) { $('#cmsg').textContent = 'اكتب اسم المستخدم.'; $('#cmsg').className = 'status err'; return; }
+  if (/[\u0600-\u06FF]/.test(name)) { $('#cmsg').textContent = 'اسم المستخدم بالإنجليزية فقط.'; $('#cmsg').className = 'status err'; return; }
   try {
-    const r = await api('/admin/api/users', { method: 'POST', body: JSON.stringify({ username: name }) });
+    const r = await api('/admin/api/users', { method: 'POST', body: JSON.stringify({ username: name, name: $('#nn').value.trim(), role: $('#nr').value, node: $('#nk').value }) });
     $('#cuser').textContent = r.username; $('#ccode').textContent = r.code;
     $('#codebox').classList.remove('hidden');
-    $('#nu').value = '';
+    $('#nu').value = ''; $('#nn').value = '';
     loadUsers();
   } catch (e) { $('#cmsg').textContent = e.message; $('#cmsg').className = 'status err'; }
 });
@@ -220,7 +375,3 @@ if (token) showPanel();
 </script>
 </body>
 </html>
-
-// اختبار التحديث من لوحة الإدارة (تعليق لا يغيّر السلوك)
-
-// اختبار إعادة التشغيل التلقائي بعد التحديث (تعليق بلا أثر)
