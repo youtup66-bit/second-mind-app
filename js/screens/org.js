@@ -80,6 +80,14 @@ function busyButton(btn, fn) {
   };
 }
 const setMsg = (el, text, ok = false) => { el.textContent = text; el.className = `status ${ok ? 'status--ok' : 'status--err'}`; };
+// هل يرد خادم المؤسسة على هذا العنوان خلال ثانيتين ونصف؟
+async function reachable(base) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2500);
+  try { return (await fetch(`${base}/health`, { cache: 'no-store', signal: ctrl.signal })).ok; }
+  catch { return false; }
+  finally { clearTimeout(timer); }
+}
 const reload = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
 
 // ---- قواعد الحماية: نسخها من التطبيق نفسه (أسهل من GitHub على الجوال) ----
@@ -303,7 +311,12 @@ async function renderLogin(root, err, firebaseAvailable = true) {
     let serverUrl = '';
     try { serverUrl = await fetchServerUrl(); } catch { /* يبقى العنوان المحفوظ سابقاً */ }
     if (/^https?:\/\//.test(serverUrl)) {
-      await setSetting('netServer', serverUrl.replace(/\/+$/, ''));
+      const fresh = serverUrl.replace(/\/+$/, '');
+      const saved = String(await getSetting('netServer', '') || '').replace(/\/+$/, '');
+      // العنوان المحفوظ على الجهاز يبقى إن كان يرد وعنوان Firebase لا يرد (خادم بعنوان آخر، أو شهادة لا يثق بها
+      // هذا المتصفح)؛ غير ذلك يُعتمد عنوان Firebase
+      const keep = saved && saved !== fresh && !(await reachable(fresh)) && (await reachable(saved));
+      if (!keep) await setSetting('netServer', fresh);
       await setSetting('netMode', 'lan');
     }
     // الهوية محفوظة: يدخل التطبيق مباشرة، والبيانات تتزامن مع الخادم متى كان الهاتف على شبكة المؤسسة
