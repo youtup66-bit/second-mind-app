@@ -17,15 +17,20 @@ export const appVersion = () => {
 };
 
 // يبدأ التحديث. onEvent(ev) يستقبل: start و progress و done و uptodate و error
+// التحديث عبر الإنترنت دائماً (خادم المؤسسة للمزامنة فقط)؛ إن تعذّر الإنترنت وكان الخادم مضبوطاً نجرّبه بديلاً.
 export function startAppUpdate(onEvent) {
-  handlers.add(onEvent);
-  const off = () => handlers.delete(onEvent);
-  Promise.resolve().then(async () => {
-    if (await lanOn() && typeof window.AqliApp.updateFromServer === 'function') {
-      window.AqliApp.updateFromServer(await lanBase());
-    } else {
-      window.AqliApp.update();
+  let triedServer = false;
+  const relay = async (ev) => {
+    if (ev?.type === 'error' && !triedServer && typeof window.AqliApp.updateFromServer === 'function' && await lanOn().catch(() => false)) {
+      triedServer = true;
+      try { window.AqliApp.updateFromServer(await lanBase()); return; } catch { /* نعرض خطأ الإنترنت */ }
     }
+    onEvent(ev);
+  };
+  handlers.add(relay);
+  const off = () => handlers.delete(relay);
+  Promise.resolve().then(() => {
+    window.AqliApp.update();
   }).catch((err) => {
     onEvent({ type: 'error', message: String(err.message || err) });
     off();
