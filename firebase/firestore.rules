@@ -269,6 +269,13 @@ service cloud.firestore {
     }
 
     // كل ما عدا ذلك مغلق
+    // إعدادات التطبيق العامة (A105): config/app يحمل serverUrl (عنوان خادم المؤسسة الداخلي).
+    // يقرؤها كل من سجّل الدخول عبر Firebase عند دخوله الأول، ويكتبها المدير فقط (أو من وحدة تحكم Firebase).
+    match /config/{id} {
+      allow read: if signedIn();
+      allow write: if isManager();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

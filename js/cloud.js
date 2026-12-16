@@ -245,6 +245,14 @@ export async function signInWithFirebase(username, password) {
   return { user: { id: user.uid, email: user.email || '' } };
 }
 
+// عنوان خادم المؤسسة المحفوظ في Firebase (config/app.serverUrl): يُقرأ عند الدخول بالإنترنت ويُحفظ على الجهاز،
+// فلا يضبطه المستخدم بنفسه. يعيد '' إن لم يُضبط.
+export async function fetchServerUrl() {
+  const { db, F } = await api();
+  const snap = await run(() => F.getDoc(F.doc(db, 'config', 'app')));
+  return snap.exists() ? String(snap.data().serverUrl || '').trim() : '';
+}
+
 export async function firebaseIdentity() {
   if (!(await cloudConfig())) return null;
   const { auth } = await api();

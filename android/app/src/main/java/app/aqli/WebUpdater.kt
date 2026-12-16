@@ -66,6 +66,18 @@ class WebUpdater(
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val root = File(context.filesDir, WebUpdate.FOLDER)
 
+    // بعد تثبيت APK أحدث: الواجهة المضمّنة فيه أحدث من الواجهة المنزّلة سابقاً، فنحذف المنزّلة.
+    // وإلا ظلت ملفاتها القديمة تُقدَّم على الجديدة (WebFilesHandler يقدّم المنزّل دائماً).
+    fun dropStaleDownload() {
+        val bundled = try {
+            context.assets.open("app/${WebUpdate.VERSION_FILE}").bufferedReader().use { it.readText().trim() }.toIntOrNull()
+        } catch (e: Exception) { null } ?: return
+        if (!root.exists()) return
+        val local = File(root, WebUpdate.VERSION_FILE)
+        val downloaded = if (local.isFile) local.readText().trim().toIntOrNull() else null
+        if (!local.isFile || (downloaded != null && downloaded < bundled)) root.deleteRecursively()
+    }
+
     // الإصدار الحالي: المحدَّث إن وُجد، وإلا المضمّن في التطبيق
     fun currentVersion(): String = try {
         File(root, WebUpdate.VERSION_FILE).readText().trim()

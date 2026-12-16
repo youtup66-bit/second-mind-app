@@ -201,6 +201,8 @@ class MainActivity : ComponentActivity() {
             }
         })
 
+        // واجهة APK الجديدة تتقدم على واجهة منزّلة أقدم منها
+        updater.dropStaleDownload()
         handleIntent(intent)
         if (savedInstanceState != null) web.restoreState(savedInstanceState)
         else web.loadUrl(if (pendingShare != null) "$START_URL#/chats?share=1" else START_URL)

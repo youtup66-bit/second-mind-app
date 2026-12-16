@@ -3,7 +3,7 @@ import { PUBLIC_BASE, IS_DEV } from '../env.js';
 import { getSetting, setSetting, deleteSetting } from '../storage.js';
 import { canUpdateApp, startAppUpdate } from '../app-update.js';
 import {
-  cloudConfig, setCloudConfig, clearCloudConfig, session, signInWithFirebase, firebaseIdentity, signOut, createOrg,
+  cloudConfig, setCloudConfig, clearCloudConfig, session, signInWithFirebase, firebaseIdentity, signOut, createOrg, fetchServerUrl,
   readInvite, joinWithInvite, orgExists, sendReset,
 } from '../cloud.js';
 import { lanOn, ensureLanSession, lanLinkFirebase } from '../lan.js';
@@ -32,7 +32,14 @@ export async function mount(root) {
     }
     if (pendingFirebase) {
       const identity = cfg ? await firebaseIdentity() : null;
-      if (identity) {
+      // الخادم صار متاحاً (الهاتف على شبكة المؤسسة): نفتح جلسته ونعرض الحساب بدل شاشة الانتظار
+      let linked = false;
+      if (identity && netMode === 'lan') {
+        try { await ensureLanSession(); linked = true; } catch (e) {
+          if (e?.code === 'auth') { if (!alive) return; return renderLinkAccount(root, e.message); }
+        }
+      }
+      if (identity && !linked) {
         if (!alive) return;
         return renderFirebasePending(root, identity);
       }
@@ -144,7 +151,7 @@ function renderFirebasePending(root, identity) {
         <p class="muted">تم تسجيل الدخول عبر Firebase${identity.user.email ? ` باسم <b dir="ltr">${esc(identity.user.email)}</b>` : ''}.</p>
       </div>
       <section class="card org-form">
-        <p class="muted">يمكنك متابعة استخدام التطبيق الآن. تُحمّل بيانات المؤسسة عند ضبط الخادم وربط الحساب، ويمكنك إكمال ذلك لاحقاً.</p>
+        <p class="muted">دخولك محفوظ على هذا الهاتف. تُحمّل بيانات المؤسسة تلقائياً عندما يتصل الهاتف بشبكة المؤسسة.</p>
         <button type="button" class="btn org-wide" id="firebase-continue">متابعة إلى التطبيق</button>
       </section>
     </div>`;
@@ -295,18 +302,26 @@ async function renderLogin(root, err, firebaseAvailable = true) {
       const password = root.querySelector('#li-pass').value;
       await signInWithFirebase(user, password);
       await setSetting('loginProvider', 'firebase');
-      if (!viaServer) {
-        await setSetting('firebaseBootstrap', true);
-        location.hash = '#/home';
-        return;
+      // عنوان خادم المؤسسة يضبطه المدير مرة في Firebase (config/app.serverUrl)؛ نقرؤه الآن ما دام الإنترنت متوفراً
+      // ونحفظه على الجهاز، فلا يدخل المستخدم الإعدادات أبداً.
+      let serverUrl = '';
+      try { serverUrl = await fetchServerUrl(); } catch { /* يبقى العنوان المحفوظ سابقاً */ }
+      if (/^https?:\/\//.test(serverUrl)) {
+        await setSetting('netServer', serverUrl.replace(/\/+$/, ''));
+        await setSetting('netMode', 'lan');
       }
+      // الهوية محفوظة: يدخل التطبيق مباشرة، والبيانات تتزامن مع الخادم متى كان الهاتف على شبكة المؤسسة
+      const enterApp = async () => { await setSetting('firebaseBootstrap', true); location.hash = '#/home'; };
+      if (!(await lanOn().catch(() => false))) return enterApp();
       // مع الخادم: نبادل الهوية بجلسة خادم دائمة؛ الحساب غير المربوط يُطلب له رمز الربط من المدير
       try { await ensureLanSession(); }
       catch (e) {
         if (e && e.code === 'auth') return renderLinkAccount(root, e.message);
-        throw e;
+        // الخادم غير متاح الآن (الهاتف خارج شبكة المؤسسة): ندخل، وتُفتح جلسة الخادم تلقائياً عند الوصول إليه
+        return enterApp();
       }
-      const s = await session();
+      const s = await session().catch(() => null);
+      if (!s) return enterApp();
       if (!s?.member) return renderLinkAccount(root, 'لم يُربط حسابك بخادم المؤسسة بعد.');
       if (s?.member?.role === 'manager') {
         // حساب المدير بلا مفتاح على هذا الجهاز: نطلبه الآن (بعد التحقق من الدور)
@@ -321,7 +336,11 @@ async function renderLogin(root, err, firebaseAvailable = true) {
         }
       }
       location.hash = s?.member?.role === 'manager' ? '#/structure' : '#/group';
-    } catch (e) { setMsg(root.querySelector('#li-msg'), e.message); }
+    } catch (e) {
+      // الدخول الأول يحتاج الإنترنت (Firebase)؛ بعده يكفي الدخول بالبصمة دون اتصال
+      const offline = e?.code === 'NETWORK' || navigator.onLine === false;
+      setMsg(root.querySelector('#li-msg'), offline ? 'لا يوجد اتصال بالإنترنت. الدخول أول مرة يحتاج الإنترنت؛ بعده تدخل بالبصمة دون اتصال.' : e.message);
+    }
   }));
 
   // التلميح: من هذا الجهاز فقط (لا يُرفع إلى السحابة)
