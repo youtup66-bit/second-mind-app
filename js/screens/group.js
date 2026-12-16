@@ -68,7 +68,13 @@ export async function mountMode(root, mode) {
   } else {
     root.innerHTML = '<p class="muted org-wait">لحظة…</p>';
   }
-  let s = await session().catch(() => null);
+  // لا نعلّق الشاشة بانتظار خادم المؤسسة: بعد ثانيتين نعرض الكرة دون بياناته، ونعيد رسمها حين يرد
+  const sessionP = session().catch(() => null);
+  let s = await Promise.race([sessionP, new Promise((r) => setTimeout(() => r('slow'), 2000))]);
+  if (s === 'slow') {
+    s = null;
+    sessionP.then((late) => { if (late?.member && root.isConnected) mountMode(root, mode); });
+  }
   if (!root.isConnected) return;
   if (!s?.member) {
     // دخل بالإنترنت ولم تُفتح جلسة الخادم بعد: يدخل التطبيق ويرى الكرة الرئيسية والإعدادات،

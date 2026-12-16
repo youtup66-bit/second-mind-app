@@ -27,18 +27,23 @@ export async function lanUser() {
 // الخطأ يحمل code: 'network' عند تعذّر الوصول (لا يمسّ الجلسة)، و'auth' عند رفض الهوية
 const lanError = (message, code) => Object.assign(new Error(message), { code });
 
+// خارج شبكة المؤسسة قد لا يرد عنوان الخادم أبداً فينتظر الهاتف دقيقة أو أكثر؛ نكتفي بثوانٍ قليلة
+const SEND_TIMEOUT_MS = 4000;
 async function send(method, path, body, token) {
   const url = `${await base()}${path}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), SEND_TIMEOUT_MS);
   try {
     return await fetch(url, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
+      signal: ctrl.signal,
     });
   } catch {
     throw lanError('تعذّر الوصول إلى خادم المؤسسة. تحقق من الشبكة الداخلية.', 'network');
-  }
+  } finally { clearTimeout(timer); }
 }
 
 // ---- جلسة الخادم الدائمة ----
@@ -85,7 +90,9 @@ async function exchangeFirebase() {
 let lastExchangeMiss = 0; // آخر مبادلة لم تجد هوية Firebase (لا إنترنت): لا نعيدها قبل دقيقة
 function renew() {
   renewing ||= exchangeFirebase()
-    .then((token) => { lastExchangeMiss = token ? 0 : Date.now(); return token; })
+    .then((token) => { lastExchangeMiss = token ? 0 : Date.now(); return token; },
+      // الخادم غير متاح: لا نعيد المحاولة قبل دقيقة، فلا تتأخر كل شاشة بانتظاره
+      (err) => { if (err?.code !== 'auth') lastExchangeMiss = Date.now(); throw err; })
     .finally(() => { renewing = null; });
   return renewing;
 }
