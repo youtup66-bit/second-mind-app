@@ -217,6 +217,7 @@ async function renderLogin(root, err, firebaseAvailable = true) {
         <p class="muted">الدخول الأول يحتاج الإنترنت. بعده يعمل التطبيق على شبكة المؤسسة دون إنترنت.</p>
         ${userField('li-user', 'البريد (لرئيس القسم بعد ربطه) أو اسم المستخدم')}
         ${field('li-pass', 'كلمة المرور', 'type="password" autocomplete="current-password" dir="ltr" required')}
+        <label class="pw-show"><input type="checkbox" id="li-show"><span>إظهار كلمة المرور</span></label>
         <div id="li-key-wrap" hidden>${field('li-key', 'مفتاح Gemini (للمدير فقط، يُحفظ على هذا الجهاز)', 'type="password" autocomplete="off" dir="ltr"')}</div>
         <button class="btn" id="li-go" type="submit">دخول</button>
         <button type="button" class="auth-bio" id="li-bio">الدخول بالبصمة</button>
@@ -276,6 +277,7 @@ async function renderLogin(root, err, firebaseAvailable = true) {
       }));
     });
   }
+  root.querySelector('#li-show')?.addEventListener('change', (e) => { root.querySelector('#li-pass').type = e.target.checked ? 'text' : 'password'; });
   root.querySelector('#li-bio')?.addEventListener('click', () => setMsg(root.querySelector('#li-msg'), 'سجّل الدخول هنا مرة واحدة وأنت متصل بالإنترنت؛ بعدها يصبح الدخول العادي بالبصمة في تطبيق الهاتف دون إنترنت.', true));
   // حقل مفتاح Gemini للمدير فقط: لا يظهر إلا بعد أن يتأكد الخادم أن الحساب مدير (لا يُعرض لأي موظف)
   root.querySelector('#li-act')?.addEventListener('click', () => renderJoin(root, new URLSearchParams()));

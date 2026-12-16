@@ -1495,3 +1495,10 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 
 /* الكرة الرئيسية دون اتصال بخادم المؤسسة: تنبيه صغير أسفلها */
 .ring-offline { margin: 10px 16px 0; text-align: center; }
+
+/* إظهار كلمة المرور: مربع صغير مجوّف */
+.pw-show { display: inline-flex; align-items: center; gap: 8px; margin-top: -4px; font-size: .85rem; color: var(--muted); cursor: pointer; user-select: none; }
+.pw-show input { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; border: 1.5px solid currentColor; border-radius: 4px; background: transparent; display: grid; place-items: center; cursor: pointer; }
+.pw-show input:checked { border-color: var(--accent); }
+.pw-show input:checked::after { content: ''; width: 8px; height: 8px; border-radius: 2px; background: var(--accent); }
+.pw-show input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
