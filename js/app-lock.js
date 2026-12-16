@@ -52,7 +52,7 @@ export async function lockIfNeeded() {
     <div class="auth-hero" aria-hidden="true">
       <div class="auth-glow"></div>
       <div class="auth-orb"><svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#f0fff7" stroke-width="1.6"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 17l.7 1.8L21.5 19.5l-1.8.7L19 22l-.7-1.8-1.8-.7 1.8-.7z"/></svg></div>
-      <h2 class="auth-title">عقلي الثاني</h2>
+      <h2 class="auth-title">قسم الاتصالات</h2>
       <p class="auth-sub">الدخول بالبصمة، دون حاجة إلى الإنترنت</p>
     </div>
     <button type="button" class="btn app-lock__go">👆 الدخول بالبصمة</button>
