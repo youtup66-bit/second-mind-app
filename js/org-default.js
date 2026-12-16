@@ -1,3 +1,3 @@
-// إعداد Firebase الافتراضي للمؤسسة. يُملأ تلقائياً عند النشر من السر FIREBASE_CONFIG (لصقة firebaseConfig كما هي).
-// إن بقي فارغاً يطلب التطبيق الإعداد من المدير كالمعتاد.
-export const ORG_DEFAULT_TEXT = "";
+// إعداد Firebase للتطبيق (مشروع التجربة second-mind-dev): جزء من التطبيق نفسه، فلا يُطلب من أحد لصقه.
+// هذا الإعداد عام بطبيعته (يُرسل مع كل نسخة من التطبيق)، والحماية في قواعد Firestore. البناء على GitHub قد يستبدله من السر FIREBASE_CONFIG.
+export const ORG_DEFAULT_TEXT = "const firebaseConfig = {\n  \"apiKey\": \"AIzaSyAjezVTWjIvEV_2taBTEpd55JBjXBberVU\",\n  \"authDomain\": \"second-mind-dev-d0666.firebaseapp.com\",\n  \"projectId\": \"second-mind-dev-d0666\",\n  \"storageBucket\": \"second-mind-dev-d0666.firebasestorage.app\",\n  \"messagingSenderId\": \"816021418310\",\n  \"appId\": \"1:816021418310:web:23ce8d0dfc2e6236f0b547\"\n};";
