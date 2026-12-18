@@ -315,8 +315,15 @@ async function renderLogin(root, err, firebaseAvailable = true) {
       const saved = String(await getSetting('netServer', '') || '').replace(/\/+$/, '');
       // العنوان المحفوظ على الجهاز يبقى إن كان يرد وعنوان Firebase لا يرد (خادم بعنوان آخر، أو شهادة لا يثق بها
       // هذا المتصفح)؛ غير ذلك يُعتمد عنوان Firebase
-      const keep = saved && saved !== fresh && !(await reachable(fresh)) && (await reachable(saved));
-      if (!keep) await setSetting('netServer', fresh);
+      // وعلى كمبيوتر الخادم نفسه (المعاينة على localhost) يُجرَّب منفذ HTTP المحلي إن لم يرد العنوانان
+      const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? 'http://localhost:8081' : '';
+      let pick = fresh;
+      if (!(await reachable(fresh))) {
+        for (const alt of [saved, local]) {
+          if (alt && alt !== fresh && (await reachable(alt))) { pick = alt; break; }
+        }
+      }
+      await setSetting('netServer', pick);
       await setSetting('netMode', 'lan');
     }
     // الهوية محفوظة: يدخل التطبيق مباشرة، والبيانات تتزامن مع الخادم متى كان الهاتف على شبكة المؤسسة
