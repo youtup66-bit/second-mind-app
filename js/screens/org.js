@@ -7,12 +7,14 @@ import {
   readInvite, joinWithInvite, orgExists, sendReset,
 } from '../cloud.js';
 import { lanOn, ensureLanSession, lanLinkFirebase } from '../lan.js';
+import { addTopbarBack } from '../topbar-back.js';
 
 export const title = 'المؤسسة';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 let alive = false;
+let removeBack = null;
 
 export async function mount(root) {
   alive = true;
@@ -21,6 +23,8 @@ export async function mount(root) {
   root.innerHTML = '<p class="muted org-wait">لحظة…</p>';
   let cfg = null, s = null, err = null;
   const pendingFirebase = await getSetting('firebaseBootstrap', false);
+  // داخل التطبيق (لا على شاشة الدخول الأولى): زر رجوع في الشريط العلوي
+  if (pendingFirebase || await getSetting('orgRole', '')) { removeBack?.(); removeBack = addTopbarBack(); }
   let netMode = await getSetting('netMode', 'internet');
   try {
     cfg = await cloudConfig();
@@ -60,7 +64,7 @@ export async function mount(root) {
   return renderLogin(root, err, !!cfg);
 }
 
-export function unmount() { alive = false; }
+export function unmount() { alive = false; removeBack?.(); removeBack = null; }
 
 // ---- عناصر مشتركة ----
 const field = (id, label, attrs = '') => `
