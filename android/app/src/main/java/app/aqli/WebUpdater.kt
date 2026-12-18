@@ -85,7 +85,40 @@ class WebUpdater(
         try { context.assets.open("app/${WebUpdate.VERSION_FILE}").bufferedReader().readText().trim() } catch (e2: Exception) { "" }
     }
 
-    fun run(serverOrigin: String? = null) {
+    // التحديث الضمني (A108): ينزَّل في الخلفية إلى مجلد انتظار، ويُطبَّق عند الفتح التالي للتطبيق
+    private val staged = File(context.filesDir, "${WebUpdate.FOLDER}-staged")
+    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val prefs = context.getSharedPreferences("web-update", Context.MODE_PRIVATE)
+
+    private fun stagedVersion(): String? = try {
+        File(staged, WebUpdate.VERSION_FILE).takeIf { it.isFile }?.readText()?.trim()
+    } catch (e: Exception) { null }
+
+    // عند فتح التطبيق (قبل تحميل الصفحة): تحديث جاهز في الانتظار يحلّ محل الواجهة الحالية
+    fun applyStaged() {
+        val v = stagedVersion()
+        if (v == null) { staged.deleteRecursively(); return }
+        val cur = currentVersion().toLongOrNull()
+        val next = v.toLongOrNull()
+        if (next == null || (cur != null && next <= cur)) { staged.deleteRecursively(); return }
+        root.deleteRecursively()
+        if (staged.renameTo(root)) prefs.edit().putString("justUpdated", v).apply()
+        else staged.deleteRecursively()
+    }
+
+    // رقم الإصدار الذي طُبّق عند هذا الفتح (مرة واحدة، لإظهار «تم التحديث»)
+    fun takeJustUpdated(): String {
+        val v = prefs.getString("justUpdated", "") ?: ""
+        if (v.isNotEmpty()) prefs.edit().remove("justUpdated").apply()
+        return v
+    }
+
+    fun run(serverOrigin: String? = null, silent: Boolean = false) {
+        if (!busy.compareAndSet(false, true)) {
+            if (!silent) this.emit(JSONObject().put("type", "error").put("message", "يجري تنزيل تحديث في الخلفية، أعد المحاولة بعد دقيقة"))
+            return
+        }
+        val emit: (JSONObject) -> Unit = { ev -> this.emit(if (silent) ev.put("silent", true) else ev) }
         scope.launch {
             try {
                 val origin = serverOrigin?.let(::normalizeServerOrigin)
@@ -95,8 +128,8 @@ class WebUpdater(
                 val remote = manifest.getString("version")
                 val remoteNumber = remote.toLongOrNull() ?: throw IllegalStateException("رقم إصدار التحديث غير صالح")
                 val current = currentVersion()
-                if (remote == current) {
-                    emit(JSONObject().put("type", "uptodate").put("version", current))
+                if (remote == current || (silent && remote == stagedVersion())) {
+                    emit(JSONObject().put("type", if (remote == current) "uptodate" else "staged").put("version", remote))
                     return@launch
                 }
                 val currentNumber = current.toLongOrNull()
@@ -127,9 +160,18 @@ class WebUpdater(
                     val basePath = if (origin == null) "" else manifest.getString("downloadBase")
                     val downloadUrl = if (origin == null) WebUpdate.BASE + rel else origin + basePath + rel
                     downloadVerified(downloadUrl, target, sha256)
-                    emit(JSONObject().put("type", "progress").put("done", i + 1).put("total", total))
+                    if (!silent) emit(JSONObject().put("type", "progress").put("done", i + 1).put("total", total))
                 }
                 File(tmp, WebUpdate.VERSION_FILE).writeText(remote)
+                if (silent) {
+                    // لا نقاطع المستخدم: يبقى جاهزاً حتى الفتح التالي
+                    staged.deleteRecursively()
+                    if (!tmp.renameTo(staged)) throw IllegalStateException("تعذّر حفظ التحديث على الجهاز")
+                    emit(JSONObject().put("type", "staged").put("version", remote))
+                    return@launch
+                }
+                // تحديث يدوي يلغي أي تحديث ضمني في الانتظار
+                staged.deleteRecursively()
                 // استبدال النسخة القديمة بعد نجاح كل الملفات
                 root.deleteRecursively()
                 if (!tmp.renameTo(root)) throw IllegalStateException("تعذّر تثبيت التحديث على الجهاز")
@@ -137,6 +179,8 @@ class WebUpdater(
                 onApplied()
             } catch (e: Throwable) {
                 emit(JSONObject().put("type", "error").put("message", e.message ?: "تعذّر التحديث، تحقق من الإنترنت"))
+            } finally {
+                busy.set(false)
             }
         }
     }

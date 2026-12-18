@@ -6,7 +6,8 @@ import { lanOn, lanBase } from './lan.js';
 const handlers = new Set();
 if (typeof window !== 'undefined') {
   // التطبيق يرسل تقدم التحديث إلى هذه الدالة
-  window.__aqliApp = (ev) => handlers.forEach((h) => h(ev));
+  // أحداث التحديث الضمني (silent) لا تصل إلى شاشة التحديث اليدوي
+  window.__aqliApp = (ev) => { if (!ev?.silent) handlers.forEach((h) => h(ev)); };
 }
 
 export const canUpdateApp = () => IS_BUNDLED && !!window.AqliApp;
@@ -36,4 +37,28 @@ export function startAppUpdate(onEvent) {
     off();
   });
   return off;
+}
+
+// ---- التحديث الضمني (A108) ----
+// يفحص بصمت عند فتح التطبيق، وعند العودة إليه بعد ساعة على الأقل من آخر فحص: إن وُجد إصدار أحدث
+// ينزّله التطبيق في الخلفية، ويطبّقه عند الفتح التالي (لا يقاطع المستخدم وهو يكتب أو يتحدث).
+const CHECK_EVERY = 60 * 60 * 1000;
+let lastCheck = 0;
+const canSilent = () => canUpdateApp() && typeof window.AqliApp.updateSilently === 'function';
+
+function silentCheck() {
+  if (!canSilent() || !navigator.onLine || Date.now() - lastCheck < CHECK_EVERY) return;
+  lastCheck = Date.now();
+  try { window.AqliApp.updateSilently(); } catch { /* يُعاد الفحص لاحقاً */ }
+}
+
+// يعيد رقم الإصدار إن طُبّق تحديث عند هذا الفتح (مرة واحدة)
+export function justUpdated() {
+  try { return canSilent() ? String(window.AqliApp.justUpdated() || '') : ''; } catch { return ''; }
+}
+
+export function startSilentUpdates() {
+  if (!canSilent()) return;
+  setTimeout(silentCheck, 8000); // بعد أن يستقر التطبيق
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) silentCheck(); });
 }

@@ -76,6 +76,16 @@ class MainActivity : ComponentActivity() {
             updater.run(serverOrigin)
         }
 
+        // التحديث الضمني: ينزّل في الخلفية دون مقاطعة، ويُطبَّق عند الفتح التالي
+        @JavascriptInterface
+        fun updateSilently() {
+            updater.run(silent = true)
+        }
+
+        // الإصدار الذي طُبّق عند هذا الفتح (فارغ إن لم يحدث تحديث)
+        @JavascriptInterface
+        fun justUpdated(): String = updater.takeJustUpdated()
+
         @JavascriptInterface
         fun checkApkUpdate(serverOrigin: String) {
             apkUpdater.check(serverOrigin)
@@ -201,6 +211,8 @@ class MainActivity : ComponentActivity() {
             }
         })
 
+        // تحديث ضمني نُزّل في المرة السابقة يُطبَّق الآن، قبل تحميل الصفحة
+        updater.applyStaged()
         // واجهة APK الجديدة تتقدم على واجهة منزّلة أقدم منها
         updater.dropStaleDownload()
         handleIntent(intent)

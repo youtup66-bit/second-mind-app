@@ -366,3 +366,16 @@ if (IS_DEV) {
 
 // الصندوق الصادر: يُرسل التغييرات المعلقة عند عودة الشبكة الداخلية
 import('./outbox.js').catch(() => {});
+
+// التحديث الضمني (A108، داخل تطبيق الأندرويد فقط): فحص في الخلفية، وسطر صغير بعد تطبيق تحديث
+import('./app-update.js').then((u) => {
+  const v = u.justUpdated();
+  if (v) {
+    const el = Object.assign(document.createElement('div'), { className: 'toast toast--info', role: 'status' });
+    el.textContent = `تم تحديث التطبيق إلى الإصدار ${v} ✓`;
+    el.addEventListener('click', () => el.remove());
+    document.body.append(el);
+    setTimeout(() => el.remove(), 5000);
+  }
+  u.startSilentUpdates();
+}).catch(() => {});
