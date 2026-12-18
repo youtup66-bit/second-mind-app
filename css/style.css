@@ -1507,3 +1507,4 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 .topbar:has(.topbar__back) { display: flex; align-items: center; gap: 6px; }
 .topbar__back { background: none; border: 0; color: var(--text); padding: 6px; margin-inline-start: -6px; border-radius: 10px; cursor: pointer; display: grid; place-items: center; }
 .topbar__back:active { background: var(--surface-2); }
+.set-back { display: block; margin: 14px auto 0; min-width: 140px; }

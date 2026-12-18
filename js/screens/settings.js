@@ -64,6 +64,16 @@ function groupSettings(root) {
     head.querySelector('b').textContent = title;
     head.querySelector('small').textContent = GROUP_HINTS[title] || '';
     h.replaceWith(head);
+    // زر رجوع في آخر كل نافذة: يغلقها ويعود إلى قائمة الإعدادات عند عنوانها
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'btn btn--ghost set-back';
+    back.textContent = '› رجوع';
+    back.addEventListener('click', () => {
+      setOpen(sec, false);
+      head.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+    body.append(back);
     sec.append(body);
     sec.classList.add('set-group');
     setOpen(sec, false);
@@ -121,6 +131,9 @@ export async function mount(root) {
     back.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     const cameFrom = sessionStorage.getItem('prevRoute');
     back.addEventListener('click', () => {
+      // نافذة مفتوحة: يغلقها أولاً ويعود إلى قائمة الإعدادات
+      const openSec = root.querySelector('.set-group.is-open');
+      if (openSec) { openSec.querySelector('.set-back')?.click(); return; }
       if (cameFrom && history.length > 1) history.back();
       else location.hash = '#/chats';
     });
