@@ -57,6 +57,7 @@ function hideSplash() {
 // احتياط: إن تأخر أول عرض لأي سبب، تختفي الشاشة بعد ٤ ثوانٍ لا تبقى إلى الأبد
 setTimeout(hideSplash, 4000);
 
+let lastRoute = '';
 async function navigate() {
   const myNav = ++navId;
   const hasExplicitRoute = Boolean(location.hash);
@@ -85,6 +86,10 @@ async function navigate() {
     history.replaceState(null, '', '#/org');
   }
   const screen = routes[name] || home;
+  // الشاشة السابقة داخل التطبيق (لزر الرجوع في الإعدادات)
+  if (lastRoute && lastRoute !== name) sessionStorage.setItem('prevRoute', lastRoute);
+  else if (!lastRoute) sessionStorage.removeItem('prevRoute');
+  lastRoute = name;
 
   current?.unmount?.();
   // كل شاشة تحصل على حاوية خاصة، فلا تتداخل شاشة بطيئة مع التالية

@@ -110,6 +110,24 @@ export async function mount(root) {
   const pitchShift = Number(await getSetting('voicePitchShift', 0));
   const rateScale = Number(await getSetting('voiceRateScale', 1));
 
+  // زر رجوع في الشريط العلوي: إلى الشاشة السابقة في التطبيق، أو إلى الكرة الرئيسية إن فُتحت الإعدادات مباشرة
+  const topbar = document.querySelector('.topbar');
+  if (topbar && !topbar.querySelector('#set-back')) {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.id = 'set-back';
+    back.className = 'topbar__back';
+    back.setAttribute('aria-label', 'رجوع');
+    back.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const cameFrom = sessionStorage.getItem('prevRoute');
+    back.addEventListener('click', () => {
+      if (cameFrom && history.length > 1) history.back();
+      else location.hash = '#/chats';
+    });
+    topbar.prepend(back);
+    cleanup.push(() => back.remove());
+  }
+
   root.innerHTML = `
     ${IS_DEV ? `<section class="card" id="dev">
       <h2>المطوّر</h2>
