@@ -66,7 +66,7 @@ async function run(storeName, mode, fn) {
 const ACCOUNT_KEYS = new Set([
   'orgStructure', 'branchesPublished', 'placedMembers', 'ballInvites', 'removedStaff',
   'orgWorks', 'pointsSince', 'pointsAuto', 'orgReports', 'orgTasks', 'reminders', 'pwHints',
-  'orgRole', 'lastStructureBackupAt', 'groupSeenAt', 'groupSeenRooms', 'roomsPublished', 'roomNames', 'pointsMetaAt', 'pointsDeleted', 'groupDeleted', 'msgSeq', 'msgServer',
+  'orgRole', 'lastStructureBackupAt', 'groupSeenAt', 'groupSeenRooms', 'roomsPublished', 'roomNames', 'pointsMetaAt', 'pointsDeleted', 'groupDeleted', 'msgSeq', 'msgServer', 'roomSeq', 'roomSig', 'roomsImportedAt',
 ]);
 let scope = null; // { acct, owner }
 const rawGet = (key) => run('settings', 'readonly', (s) => s.get(key));

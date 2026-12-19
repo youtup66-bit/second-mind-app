@@ -38,6 +38,15 @@ const MSG_IMG_DIR = path.join(DATA, 'msg-images');
 const MAX_MSG_IMAGE = 30 * 1024 * 1024; // نحو 25 ميجابايت كأكبر ملف مقطّع في التطبيق
 const MSG_ID = /^[A-Za-z0-9_-]{1,120}$/;
 const MAX_MSG_BODY = 34 * 1024 * 1024; // دفعة واحدة قد تحمل ملفاً كبيراً
+// كروبات الأقسام (العامة وكروب كل كرة) على الشبكة الداخلية: ينشر المدير أعضاء كل كروب من هيكله،
+// ويحفظ الخادم رسائلها ويسلّمها لأعضائها الحاليين فقط (من يُضاف لكروب يصله أرشيفه). المحادثات الخاصة («محادثات نت») ليست هنا.
+const ROOMS_FILE = path.join(DATA, 'rooms.json');
+const ROOM_MSGS_FILE = path.join(DATA, 'room-messages.json');
+const ROOM_IMG_DIR = path.join(DATA, 'room-images');
+const ROOM_ID = /^(general|n_[A-Za-z0-9_-]{1,100})$/;
+const MAX_ROOM_IMAGE = 36 * 1000 * 1000; // أكبر ملف يرسله التطبيق (نحو 25 ميجابايت بعد الترميز)
+const MAX_ROOM_BODY = 40 * 1024 * 1024;
+const MAX_ROOMS = 2000;
 const MAX_APPLIED = 5000;
 const UPDATE_FILE = path.join(DATA, 'update.json'); // نقطة الرجوع: الالتزام السابق والفرع
 const UPDATE_BRANCHES = ['main', 'dev']; // الفروع المسموح بالتحديث منها فقط
@@ -188,6 +197,31 @@ function applyMsgDel(state, raw) {
   fs.rmSync(msgImageFile(mid), { force: true });
   return true;
 }
+// ---- كروبات الأقسام ----
+function readRooms() {
+  const r = readJson(ROOMS_FILE, null) || {};
+  return { rooms: r.rooms || {}, at: Number(r.at) || 0 };
+}
+function readRoomMsgs() {
+  const m = readJson(ROOM_MSGS_FILE, null) || {};
+  return { seq: Number(m.seq) || 0, records: m.records || {} };
+}
+const roomImageFile = (mid) => path.join(ROOM_IMG_DIR, `${mid}.txt`);
+// هل يرى هذا الحساب كروب هذه الكرة؟ المدير كل الكروبات، والعامة لكل حساب مربوط فعّال، والباقي لأعضائه
+function inRoom(who, roomId, roomsState) {
+  if (!who.uid) return false;
+  if (who.role === 'manager') return true;
+  if (who.role === 'developer') return devCan('developer', 'roomContent');
+  if (roomId === 'general') return true;
+  const r = roomsState.rooms[roomId];
+  return !!r && Array.isArray(r.members) && r.members.includes(who.uid);
+}
+// حقل صغير اختياري (تأشير عمل أو معاونون): يُقبل إن كان صغيراً فقط
+const smallJson = (v, max = 20000) => {
+  if (v === undefined || v === null) return undefined;
+  try { return JSON.stringify(v).length <= max ? v : undefined; } catch { return undefined; }
+};
+
 function writeJson(file, data) {
   fs.mkdirSync(DATA, { recursive: true });
   const tmp = `${file}.tmp`;
@@ -754,6 +788,114 @@ async function handleApi(req, res, pathname) {
     const mid = String(new URL(req.url, "http://x").searchParams.get("id") || "");
     if (!MSG_ID.test(mid)) return sendJson(res, 400, { ok: false, error: 'bad id' });
     try { return sendJson(res, 200, { ok: true, image: fs.readFileSync(msgImageFile(mid), 'utf8') }); }
+    catch { return sendJson(res, 404, { ok: false, error: 'not found' }); }
+  }
+
+  // كروبات الأقسام: المدير ينشر أعضاءها من هيكله، وكل حساب يقرأ ما هو عضو فيه
+  if (pathname === '/api/rooms' && req.method === 'PUT') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'الكروبات ينشرها المدير فقط' });
+    const body = await readBody(req, MAX_STRUCTURE);
+    if (!body.rooms || typeof body.rooms !== 'object') return sendJson(res, 400, { ok: false, error: 'rooms مطلوب' });
+    const out = {};
+    for (const [id, r] of Object.entries(body.rooms).slice(0, MAX_ROOMS)) {
+      if (!ROOM_ID.test(id) || id === 'general' || !r || typeof r !== 'object') continue;
+      out[id] = {
+        name: String(r.name || '').slice(0, 60), color: /^#[0-9a-fA-F]{6}$/.test(String(r.color)) ? r.color : '#c084fc',
+        kind: String(r.kind || 'custom').slice(0, 20),
+        members: (Array.isArray(r.members) ? r.members : []).map(String).filter((u) => /^[A-Za-z0-9_-]{1,128}$/.test(u)).slice(0, 500),
+      };
+    }
+    writeJson(ROOMS_FILE, { rooms: out, at: Date.now() });
+    return sendJson(res, 200, { ok: true, count: Object.keys(out).length });
+  }
+  if (pathname === '/api/rooms' && req.method === 'GET') {
+    const role = roleOf(user);
+    if (!devCan(role, 'rooms')) return sendJson(res, 403, { ok: false, error: 'لم يسمح المدير للمطوّر برؤية الكروبات' });
+    const st = readRooms();
+    const who = { uid: authUser.uid || '', role };
+    const rooms = {};
+    for (const [id, r] of Object.entries(st.rooms)) {
+      if (role === 'manager' || role === 'developer' || (r.members || []).includes(who.uid)) rooms[id] = r;
+    }
+    return sendJson(res, 200, { ok: true, rooms, at: st.at });
+  }
+  // رسائل كروبات الأقسام: يرسلها العضو (باسمه هو)، والمدير وحده يرفع أرشيفه القديم بأسماء مرسليه الأصليين
+  if (pathname === '/api/room-messages' && req.method === 'POST') {
+    const role = roleOf(user);
+    if (role === 'developer') return sendJson(res, 403, { ok: false, error: 'حساب المطوّر للقراءة فقط' });
+    if (!authUser.uid) return sendJson(res, 403, { ok: false, error: 'الحساب غير مربوط' });
+    const body = await readBody(req, MAX_ROOM_BODY);
+    const roomsState = readRooms();
+    const state = readRoomMsgs();
+    const who = { uid: authUser.uid, role };
+    const me = users()[user] || {};
+    const acked = [];
+    let dirty = false;
+    for (const m of Array.isArray(body.msgs) ? body.msgs.slice(0, 300) : []) {
+      if (!m || typeof m !== 'object') continue;
+      const mid = String(m.id || '');
+      const room = String(m.room || 'general');
+      if (!MSG_ID.test(mid) || !ROOM_ID.test(room) || !inRoom(who, room, roomsState)) continue;
+      if (state.records[mid]) { acked.push(mid); continue; } // وصلت سابقاً
+      const imported = role === 'manager' && body.import === true && typeof m.from === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(m.from);
+      const text = String(m.text || '').slice(0, 4000);
+      const image = typeof m.image === 'string' ? m.image : '';
+      if (!text && !image) continue;
+      if (image.length > MAX_ROOM_IMAGE) continue;
+      if (image) { fs.mkdirSync(ROOM_IMG_DIR, { recursive: true }); fs.writeFileSync(roomImageFile(mid), image); }
+      const sentAt = Number(m.sentAt) || Date.now();
+      state.records[mid] = {
+        id: mid, room, from: imported ? m.from : authUser.uid,
+        fromName: String(imported ? (m.fromName || 'عضو') : (me.name || user)).slice(0, 80),
+        text, sentAt: imported ? sentAt : Math.min(sentAt, Date.now() + 60000), at: Date.now(), hasImage: !!image,
+        ...(m.tag ? { tag: String(m.tag).slice(0, 60) } : {}),
+        ...(m.roomName ? { roomName: String(m.roomName).slice(0, 60) } : {}),
+        ...(smallJson(m.work) !== undefined ? { work: m.work } : {}),
+        ...(Array.isArray(m.works) && smallJson(m.works) !== undefined ? { works: m.works } : {}),
+        ...(Array.isArray(m.helpers) && smallJson(m.helpers) !== undefined ? { helpers: m.helpers } : {}),
+        _seq: ++state.seq,
+      };
+      acked.push(mid);
+      dirty = true;
+    }
+    if (dirty) writeJson(ROOM_MSGS_FILE, state);
+    return sendJson(res, 200, { ok: true, acked, seq: state.seq });
+  }
+  if (pathname === '/api/room-messages' && req.method === 'GET') {
+    const role = roleOf(user);
+    const query = new URL(req.url, 'http://x').searchParams;
+    const since = Number(query.get('since')) || 0;
+    const dev = String(query.get('dev') || '').slice(0, 40);
+    const roomsState = readRooms();
+    const state = readRoomMsgs();
+    const who = { uid: authUser.uid || '', role };
+    const LIMIT = 300;
+    const changed = Object.values(state.records).filter((r) => r._seq > since).sort((a, b) => a._seq - b._seq);
+    const records = [];
+    let seq = since, claimed = false;
+    for (const r of changed) {
+      if (records.length >= LIMIT) break;
+      seq = r._seq;
+      if (!inRoom(who, r.room, roomsState)) continue;
+      // أجهزة المدير: أول جهاز يستلم الرسالة يقيّمها (النقاط وعقل المؤسسة)، والباقي تعرضها فقط
+      let first;
+      if (role === 'manager' && dev) {
+        if (!r.claim) { r.claim = dev; claimed = true; }
+        first = r.claim === dev;
+      }
+      const { claim, _seq, ...out } = r;
+      records.push(first === undefined ? out : { ...out, first });
+    }
+    if (claimed) writeJson(ROOM_MSGS_FILE, state);
+    const more = changed.length && seq < changed[changed.length - 1]._seq;
+    return sendJson(res, 200, { ok: true, records, seq: more ? seq : Math.max(seq, state.seq), more: !!more, roomsAt: roomsState.at });
+  }
+  if (pathname === '/api/room-messages/image' && req.method === 'GET') {
+    const mid = String(new URL(req.url, 'http://x').searchParams.get('id') || '');
+    if (!MSG_ID.test(mid)) return sendJson(res, 400, { ok: false, error: 'bad id' });
+    const rec = readRoomMsgs().records[mid];
+    if (!rec || !inRoom({ uid: authUser.uid || '', role: roleOf(user) }, rec.room, readRooms())) return sendJson(res, 404, { ok: false, error: 'not found' });
+    try { return sendJson(res, 200, { ok: true, image: fs.readFileSync(roomImageFile(mid), 'utf8') }); }
     catch { return sendJson(res, 404, { ok: false, error: 'not found' }); }
   }
 

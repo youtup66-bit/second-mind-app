@@ -112,7 +112,7 @@ export async function mountMode(root, mode) {
           <span class="wa-avatar wa-avatar--group" id="g-avatar" aria-hidden="true"></span>
           <span class="wa-head__text"><b id="g-name"></b><small id="g-status"></small></span>
         </div>
-        <span class="g-net" id="g-net" title="الرسائل تمر عبر الإنترنت" aria-label="يعمل عبر الإنترنت">☁️ نت</span>
+        ${isChatRoom(room) ? '<span class="g-net" id="g-net" title="الرسائل تمر عبر الإنترنت" aria-label="يعمل عبر الإنترنت">☁️ نت</span>' : '<span class="g-net g-net--lan" id="g-net" title="الرسائل تمر عبر خادم المؤسسة" aria-label="يعمل عبر الشبكة الداخلية">🏢 شبكة داخلية</span>'}
         <button type="button" class="text-btn g-edit" id="g-edit" hidden></button>
       </header>
       <p class="wa-note" id="g-note" hidden role="status"></p>
@@ -415,12 +415,6 @@ function openEditor(root, g = null) {
         <input id="ge-find" placeholder="اكتب الاسم" autocomplete="off">
         <ul class="g-found" id="ge-found"></ul>
         <ul class="g-invited" id="ge-invited"></ul>` : ''}
-        <label class="g-type">نوع المحادثة
-          <select id="ge-type">
-            <option value="cloud" selected>☁️ نت (عبر الإنترنت)</option>
-            <option value="lan" disabled>شبكة داخلية (قريباً)</option>
-          </select>
-        </label>
         <label class="switch g-enrich"><input type="checkbox" id="ge-enrich" ${g?.enrich ? 'checked' : ''}><span>تُثري عقل المؤسسة<small>يصنّف المساعد عند رئيس القسم منشوراتها (سؤال، فكرة، قرار…) إن كان عضواً فيها. يظهر ذلك لكل الأعضاء.</small></span></label>
       </div>
       <p class="wa-note" id="ge-msg" hidden></p>
@@ -475,7 +469,7 @@ function openEditor(root, g = null) {
         members: [...el.querySelectorAll('.g-pick input:checked')].map((x) => x.value),
         invited: [...invited],
         enrich: $('#ge-enrich').checked,
-        net: 'cloud', // الكروب الداخلي يُفعَّل بعد بناء مسار الخادم
+        net: 'cloud', // «محادثات نت» على Firebase دائماً؛ الباقي عبر خادم الشبكة الداخلية
       });
       close();
       if (!g) location.hash = `#/chats?room=${encodeURIComponent(saved.id)}`;
@@ -538,7 +532,7 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
     const core = '<span class="ring-home__wave" aria-hidden="true"><i></i><i></i><i></i></span><b class="ring-home__ai">AI</b>';
     const manager = s.member.role === 'manager';
     const ringItems = [
-      ['مجموعات', '#/chats?tab=chats&view=groups', 'groups', true, '0px', '-165px'],
+      ['محادثات نت', '#/chats?tab=chats&view=groups', 'groups', true, '0px', '-165px'],
       ['المهام', '#/tasks', 'tasks', true, '157px', '-51px'],
       ['المنتسبين', '#/staff', 'staff', manager, '97px', '134px'],
       ['الإعدادات', '#/settings', 'settings', true, '-97px', '134px'],
@@ -832,7 +826,7 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
     if (tab === 'chats' && groupOnline()) {
       // كلمة جانبية بدل عدد المجموعات: «مجموعات» تفتح نافذتها، وفيها «المساعد» للعودة
       // نافذة المجموعات بلا روابط للمساعد: هو خارجها
-      statusEl.innerHTML = groupsView ? '' : '<a class="chats-groups-link" href="#/chats?tab=chats&view=groups">مجموعات</a>';
+      statusEl.innerHTML = groupsView ? '' : '<a class="chats-groups-link" href="#/chats?tab=chats&view=groups">محادثات نت</a>';
     } else {
       statusEl.textContent = !groupOnline() ? 'بلا إنترنت' : !n ? '' : `${n} ${n === 1 ? 'مجموعة' : n === 2 ? 'مجموعتان' : n <= 10 ? 'مجموعات' : 'مجموعة'}`;
     }

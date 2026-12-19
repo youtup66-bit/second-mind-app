@@ -2,8 +2,11 @@
 // السحابة تنقل فقط: كل جهاز يحذف نفسه من قائمة المنتظرين عند الاستلام، وآخر مستلم يحذف الرسالة.
 // المدير يحتفظ بالأرشيف كاملاً، ويرسله لكل موظف جديد مرة واحدة.
 // المجموعات: «العامة» للجميع، ولكل كرة في عقل المؤسسة مجموعة (rooms/n_<كرة>) أعضاؤها ينشرهم المدير من هيكله.
+// كروبات الأقسام (العامة والكرات) صارت عبر خادم المؤسسة على الشبكة الداخلية (room-sync.js)؛
+// و«محادثات نت» (مجموعات c_) والمهام تبقى عبر Firebase. ما يصل من أجهزة بنسخة أقدم عبر Firebase يُستلم كما كان.
 import { api, session } from './cloud.js';
-import { putGroupMessage, getGroupMessage, getGroupMessages, getSetting, setSetting, setGroupAccount } from './storage.js';
+import { putGroupMessage, putGroupMessageLocal, getGroupMessage, getGroupMessages, getSetting, setSetting, setGroupAccount } from './storage.js';
+import { serverRooms, putServerRooms, postRoomMessages, pullRoomMessages, roomImage } from './room-sync.js';
 
 export const groupEvents = new EventTarget(); // message {msg} · update {msg} · members · rooms · status · seen
 const emit = (type, detail) => groupEvents.dispatchEvent(new CustomEvent(type, { detail }));
@@ -46,6 +49,10 @@ export const roomNameOf = (id) => rooms.get(id)?.name || knownNames[id] || '';
 export const groupInvites = () => invites;
 export const roomOf = (m) => m?.room || GENERAL;
 export const isChatRoom = (id) => String(id || '').startsWith('c_');
+// كروبات الأقسام تمر عبر خادم المؤسسة، والمحادثات الخاصة عبر الإنترنت
+export const viaLan = (id) => !isChatRoom(id);
+let parts = { mine: new Map(), balls: new Map(), server: new Map() };
+const joinRooms = () => { rooms = new Map([...parts.balls, ...parts.mine, ...parts.server]); rememberNames(rooms); };
 // المدير يضيف أي موظف؛ والموظف من جهاته فقط
 export const myContacts = () => (me?.role === 'manager' ? [...members.keys()].filter((u) => u !== me.uid) : contacts.filter((u) => members.has(u)));
 export const groupMembers = () => members;
@@ -81,12 +88,10 @@ export async function startGroupSync() {
       invited: d.data().invited || [], kind: d.data().kind || 'custom', owner: d.data().owner || null,
       enrich: d.data().enrich === true,
     });
-    const parts = { mine: new Map(), balls: new Map() };
     let waiting = me.role === 'manager' ? 2 : 1;
     const merge = (key) => (snap) => {
       parts[key] = new Map(snap.docs.map((d) => [d.id, asRoom(d)]));
-      rooms = new Map([...parts.balls, ...parts.mine]);
-      rememberNames(rooms);
+      joinRooms();
       if (--waiting <= 0) resolveRooms();
       emit('rooms');
     };
@@ -132,6 +137,7 @@ export async function startGroupSync() {
       (err) => emit('status', { error: err }),
     ));
     retryFailed().catch(() => {});
+    roomLoop(800);
     return true;
   })();
   try { return await starting; } finally { starting = null; }
@@ -142,6 +148,8 @@ export function stopGroupSync() {
   unsubs = [];
   me = null;
   rooms = new Map();
+  parts = { mine: new Map(), balls: new Map(), server: new Map() };
+  clearTimeout(roomTimer);
   invites = new Map();
   contacts = [];
   myBranch = null;
@@ -235,20 +243,22 @@ export async function sendGroup({ text = '', image = null, tag = '', room = GENE
   text = String(text).trim().slice(0, chunked ? 300 : 4000); // الشرح المرسل مع الملف المقطّع قصير (يدخل في الجزء الأول)
   if (!text && !image) return null;
   if (chunked && image && image.length > chunkMax) throw new Error('الملف أكبر من الحد المسموح للإرسال الكامل (نحو 25 ميجابايت).');
-  const { db, F } = await api();
-  const ref = F.doc(F.collection(db, 'relay'));
   tag = String(tag || '').trim().slice(0, 60);
   room = String(room || GENERAL);
+  const lan = viaLan(room);
+  let mid;
+  if (lan) mid = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+  else { const { db, F } = await api(); mid = F.doc(F.collection(db, 'relay')).id; }
   if (room !== GENERAL) {
     await roomsReady;
     if (!rooms.has(room)) throw new Error('لست عضواً في هذه المجموعة.');
   }
   const roomName = room === GENERAL ? '' : rooms.get(room).name;
   const m = {
-    id: ref.id, from: me.uid, fromName: me.name, text, image, sentAt: Date.now(), mine: true, status: 'queued', room,
+    id: mid, from: me.uid, fromName: me.name, text, image, sentAt: Date.now(), mine: true, status: 'queued', room,
     ...(roomName ? { roomName } : {}), ...(tag ? { tag } : {}), ...(work ? { work } : {}),
     ...(works?.length ? { works } : {}), ...(helpers?.length ? { helpers } : {}),
-    ...(chunked && image ? { chunked: true } : {}),
+    ...(chunked && image && !lan ? { chunked: true } : {}), ...(lan ? { lan: true } : {}),
   };
   await putGroupMessage(m);
   emit('message', { msg: m });
@@ -257,6 +267,7 @@ export async function sendGroup({ text = '', image = null, tag = '', room = GENE
 }
 
 async function deliver(m) {
+  if (m.lan) return deliverLan(m);
   const { db, F } = await api();
   await membersReady;
   const room = roomOf(m);
@@ -299,6 +310,101 @@ async function deliver(m) {
   } catch (err) {
     await done('failed', String(err?.code || err?.message || err));
   }
+}
+
+// ---- كروبات الأقسام عبر خادم المؤسسة ----
+const toWire = (m) => ({
+  id: m.id, room: roomOf(m), text: m.text || '', sentAt: m.sentAt, from: m.from, fromName: m.fromName,
+  ...(m.image ? { image: m.image } : {}), ...(m.tag ? { tag: m.tag } : {}), ...(m.roomName ? { roomName: m.roomName } : {}),
+  ...(m.work ? { work: m.work } : {}), ...(m.works ? { works: m.works } : {}), ...(m.helpers ? { helpers: m.helpers } : {}),
+});
+async function setStatus(m, status, error) {
+  const fresh = { ...(await getGroupMessage(m.id) || m), status, ...(error ? { error } : {}) };
+  if (!error) delete fresh.error;
+  await putGroupMessage(fresh);
+  emit('update', { msg: fresh });
+}
+const WAIT_LAN = 'تنتظر الاتصال بخادم المؤسسة (الشبكة الداخلية)';
+async function deliverLan(m) {
+  try {
+    const acked = await postRoomMessages([toWire(m)]);
+    if (acked.has(m.id)) return setStatus(m, 'sent');
+    return setStatus(m, 'failed', 'رفضها خادم المؤسسة: لست عضواً في هذا الكروب.');
+  } catch (err) {
+    // خارج الشبكة الداخلية: تبقى منتظرة، وتُرسل تلقائياً عند الاتصال بالخادم
+    if (err?.code === 'network' || !err?.status) return setStatus(m, 'queued', WAIT_LAN);
+    return setStatus(m, 'failed', String(err.message || err));
+  }
+}
+
+// يحفظ رسالة وصلت من الخادم كما تُحفظ رسالة الاستلام
+async function onRoomRecord(rec) {
+  const cur = await getGroupMessage(rec.id);
+  if (cur) {
+    if (cur.mine && cur.status !== 'sent') await setStatus(cur, 'sent'); // رسالتي وصلت (من جهاز آخر أو بعد انقطاع)
+    return;
+  }
+  // الصورة تُجلب وحدها؛ إن تعذّر جلبها يتوقف السحب ويُعاد لاحقاً، فلا تُحفظ رسالة ناقصة
+  const image = rec.hasImage ? await roomImage(rec.id) : null;
+  const mine = rec.from === me.uid;
+  const room = rec.room || GENERAL;
+  const m = {
+    id: rec.id, from: rec.from, fromName: rec.fromName, text: rec.text || '', image, ...(rec.tag ? { tag: rec.tag } : {}),
+    room, ...(room !== GENERAL && (rooms.get(room)?.name || rec.roomName) ? { roomName: rooms.get(room)?.name || rec.roomName } : {}),
+    ...(rec.work ? { work: rec.work } : {}), ...(Array.isArray(rec.works) ? { works: rec.works } : {}), ...(Array.isArray(rec.helpers) ? { helpers: rec.helpers } : {}),
+    sentAt: rec.sentAt, mine, status: mine ? 'sent' : 'received', receivedAt: Date.now(), lan: true,
+    // للمدير: جهاز واحد يقيّم الرسالة (أول من استلمها)، والباقي يعرضها فقط
+    ...(me.role === 'manager' && rec.first === false ? { viaServer: true } : {}),
+    _at: Date.now(), _srv: true, // نسختها الأصلية على الخادم، فلا تُرفع لأرشيف المدير
+  };
+  await putGroupMessageLocal(m);
+  emit('message', { msg: m });
+}
+
+let roomTimer = 0, roomBusy = false, roomsSig = '';
+function roomLoop(ms) {
+  clearTimeout(roomTimer);
+  if (!me) return;
+  roomTimer = setTimeout(async () => {
+    await syncRoomsNow().catch((e) => console.warn('rooms sync', e));
+    roomLoop(document.hidden ? 30000 : 5000);
+  }, ms);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me) roomLoop(300); });
+// يجلب الكروبات وما تغيّر من رسائلها، ويرفع ما ينتظر
+export async function syncRoomsNow() {
+  if (!me || roomBusy || me.role === 'developer') return;
+  roomBusy = true;
+  try {
+    const srv = await serverRooms().catch(() => null);
+    if (!srv || !me) return; // الخادم غير متاح الآن
+    parts.server = new Map(Object.entries(srv).map(([id, r]) => [id, {
+      name: r.name, color: r.color || '#c084fc', members: r.members || [], invited: [], kind: r.kind || 'custom', owner: null, enrich: false,
+    }]));
+    joinRooms();
+    resolveRooms();
+    const ids = Object.keys(srv).sort().join(',');
+    const sig = `${me.uid}|${ids}`;
+    if (sig !== roomsSig) { roomsSig = sig; emit('rooms'); }
+    // تغيّرت كروباتي (أُضفت إلى كروب مثلاً): نسحب من البداية ليصلني أرشيفها، والمكرر يُتجاهل
+    let since = Number(await getSetting('roomSeq', 0)) || 0;
+    if ((await getSetting('roomSig', '')) !== sig) since = 0;
+    const seq = await pullRoomMessages(since, onRoomRecord);
+    await setSetting('roomSeq', seq);
+    await setSetting('roomSig', sig);
+    const pend = (await getGroupMessages()).filter((m) => m.mine && m.lan && m.status !== 'sent' && m.from === me.uid);
+    if (pend.length) {
+      const acked = await postRoomMessages(pend.map(toWire));
+      for (const m of pend) if (acked.has(m.id)) await setStatus(m, 'sent');
+    }
+    if (me.role === 'manager' && !(await getSetting('roomsImportedAt', 0))) await importOldRooms();
+  } finally { roomBusy = false; }
+}
+// المدير، مرة واحدة: يرفع أرشيف كروبات الأقسام القديم (الذي مرّ عبر Firebase) إلى الخادم، فيصل من يُضاف لاحقاً
+async function importOldRooms() {
+  const old = (await getGroupMessages()).filter((m) => viaLan(roomOf(m)) && !m.lan && m.from && m.status !== 'failed' && m.status !== 'queued');
+  if (old.length) await postRoomMessages(old.map(toWire), { importOld: true });
+  await setSetting('roomsImportedAt', Date.now());
 }
 
 // ما فشل إرساله (مثلاً قبل ضبط القواعد) نعيد محاولته عند كل تشغيل
@@ -455,6 +561,8 @@ async function doPublishRooms() {
   // هيكل فارغ (بلا كرات) لا يحذف الكرات المنشورة: قد يكون الهيكل لم يُقرأ بعد
   if ((st.nodes || []).length <= 1) return;
   const want = roomsFromStructure(st, me.uid, (u) => members.has(u));
+  // كروبات الأقسام على خادم المؤسسة: يعرف أعضاء كل كروب فيسلّم رسائله لهم وحدهم
+  putServerRooms(want).catch((e) => console.warn('server rooms', e));
 
   const { db, F } = await api();
   published ||= await getSetting(ROOMS_KEY, {}) || {};
