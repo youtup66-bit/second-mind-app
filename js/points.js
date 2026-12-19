@@ -7,6 +7,7 @@ import { groupEvents, groupMe, groupMembers, countsForPoints } from './group.js'
 
 export const pointsEvents = new EventTarget(); // change
 const changed = () => { pointsEvents.dispatchEvent(new Event('change')); window.dispatchEvent(new Event('sm:points')); };
+export const notifyPointsChanged = changed; // تستدعيه مزامنة الخادم بعد سحب تغييرات
 const uid = () => Math.random().toString(36).slice(2, 10);
 
 // ---- قائمة الأعمال ----

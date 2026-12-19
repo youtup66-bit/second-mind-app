@@ -20,6 +20,17 @@ export async function enqueue(kind, data) {
   flush();
 }
 
+// عدة عمليات دفعة واحدة (مطابقة النقاط مع الخادم)
+export async function enqueueMany(items) {
+  if (!items.length) return;
+  const list = await pending();
+  const at = Date.now();
+  for (const { kind, data } of items) list.push({ id: uid(), kind, data, at: data?._at || at });
+  await setSetting(KEY, list.slice(-2000));
+  emit();
+  flush();
+}
+
 let flushing = false;
 // يرسل ما في الصندوق، ويحذف ما أكّده الخادم فقط
 export async function flush() {
@@ -27,22 +38,27 @@ export async function flush() {
   if (!(await lanOn().catch(() => false))) return;
   const token = await ensureLanSession().catch(() => ''); // جلسة الخادم الدائمة (تُبادل من Firebase أول مرة)
   if (!token || !navigator.onLine) return;
-  const list = await pending();
-  if (!list.length) return;
+  if (!(await pending()).length) return;
   flushing = true;
   try {
     const base = await lanBase();
-    const res = await fetch(`${base}/api/sync`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ops: list }),
-      cache: 'no-store',
-    });
-    if (!res.ok) return;
-    const { acked = [] } = await res.json();
-    const done = new Set(acked);
-    await setSetting(KEY, (await pending()).filter((op) => !done.has(op.id)));
-    emit();
+    // دفعات من 200 عملية (حد الخادم)، ما دام الخادم يؤكد شيئاً
+    for (let round = 0; round < 50; round++) {
+      const batch = (await pending()).slice(0, 200);
+      if (!batch.length) break;
+      const res = await fetch(`${base}/api/sync`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ops: batch }),
+        cache: 'no-store',
+      });
+      if (!res.ok) break;
+      const { acked = [] } = await res.json();
+      const done = new Set(acked);
+      await setSetting(KEY, (await pending()).filter((op) => !done.has(op.id)));
+      emit();
+      if (done.size < batch.length) break; // عمليات رفضها الخادم تبقى للمحاولة التالية
+    }
   } catch {
     // لا شبكة الآن: تبقى العمليات في الصندوق وتُعاد لاحقاً
   } finally {
@@ -83,8 +99,91 @@ export async function pullStructure() {
   }
 }
 
+// ---- النقاط (A112): الخادم مصدرها؛ نطابق نسخة الجهاز معه بقاعدة «الأحدث يفوز» لكل سجل ----
+const POINT_KINDS = new Set(['point', 'pointDel', 'pointsMeta', 'pointsImport']);
+export async function pullPoints() {
+  if ((await getSetting('orgRole', null)) !== 'manager') return; // النقاط للمدير فقط
+  if (!(await lanOn().catch(() => false))) return;
+  const token = await ensureLanSession().catch(() => '');
+  if (!token || !navigator.onLine) return;
+  const queued = await pending();
+  if (queued.some((op) => op.kind === 'pointsImport')) return; // الترحيل الأول لم يُرسل بعد
+  try {
+    const base = await lanBase();
+    const res = await fetch(`${base}/api/points`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    if (!res.ok) return;
+    const srv = await res.json();
+    if (!(await getSetting('pointsServer', false))) await setSetting('pointsServer', true); // الخادم يدعم النقاط: يبدأ الإرسال الفوري
+    const st = await import('./storage.js');
+    const local = await st.getPoints();
+    const metaKeys = st.POINTS_META_KEYS; // { orgWorks: 'works', ... }
+
+    // أول ربط: ما في هاتف المدير يُرحَّل إلى الخادم كما هو (دون حذف شيء من الهاتف)
+    if (!srv.imported) {
+      const meta = {};
+      for (const [key, name] of Object.entries(metaKeys)) {
+        const v = await getSetting(key, undefined);
+        if (v !== undefined && v !== null) meta[name] = v;
+      }
+      const records = local.map(({ acct: _a, ...r }) => ({ ...r, _at: r._at || r.at || Date.now() }));
+      await enqueue('pointsImport', { records, meta });
+      return;
+    }
+
+    const busy = new Set(queued.filter((op) => POINT_KINDS.has(op.kind)).map((op) => op.data?.id).filter(Boolean));
+    const tomb = (await getSetting('pointsDeleted', {})) || {};
+    const srvDeleted = srv.deleted || {};
+    const byId = new Map(local.map((p) => [p.id, p]));
+    const heal = []; // ما عند الجهاز أحدث من الخادم: يُرسل إليه
+    let changed = false;
+    for (const s of srv.records || []) {
+      if (busy.has(s.id)) continue;
+      const l = byId.get(s.id);
+      byId.delete(s.id);
+      const sAt = Number(s._at) || 0;
+      if (!l) {
+        if (Number(tomb[s.id]) >= sAt) heal.push({ kind: 'pointDel', data: { id: s.id, _at: Number(tomb[s.id]) } });
+        else { await st.putPointLocal(s); changed = true; }
+        continue;
+      }
+      const lAt = Number(l._at) || 0;
+      if (sAt > lAt) { await st.putPointLocal(s); changed = true; } else if (lAt > sAt) { const { acct: _a, ...r } = l; heal.push({ kind: 'point', data: r }); }
+    }
+    // سجلات على الجهاز فقط: حُذفت على الخادم بعد آخر تعديل لها، أو لم تصله بعد
+    for (const l of byId.values()) {
+      if (busy.has(l.id)) continue;
+      if (Number(srvDeleted[l.id]) >= (Number(l._at) || 0)) { await st.deletePointLocal(l.id); changed = true; } else { const { acct: _a, ...r } = l; heal.push({ kind: 'point', data: { ...r, _at: r._at || Date.now() } }); }
+    }
+    // آثار الحذف التي أكدها الخادم لا حاجة لها
+    const keepTomb = Object.fromEntries(Object.entries(tomb).filter(([id]) => !(id in srvDeleted)));
+    if (Object.keys(keepTomb).length !== Object.keys(tomb).length) await st.setSettingLocal('pointsDeleted', keepTomb);
+
+    // الإعدادات: الأعمال والاعتماد التلقائي وبداية الاحتساب
+    const metaAt = (await getSetting('pointsMetaAt', {})) || {};
+    const srvMetaAt = srv.metaAt || {};
+    const newer = {};
+    for (const [key, name] of Object.entries(metaKeys)) {
+      const sAt = Number(srvMetaAt[name]) || 0;
+      const lAt = Number(metaAt[name]) || 0;
+      if (sAt > lAt && srv.meta && name in srv.meta) {
+        await st.setSettingLocal(key, srv.meta[name]);
+        metaAt[name] = sAt;
+        changed = true;
+      } else if (lAt > sAt) newer[name] = await getSetting(key, null);
+    }
+    await st.setSettingLocal('pointsMetaAt', metaAt);
+    if (Object.keys(newer).length) heal.push({ kind: 'pointsMeta', data: newer });
+
+    if (heal.length) await enqueueMany(heal);
+    if (changed) (await import('./points.js')).notifyPointsChanged();
+  } catch {
+    // لا شبكة: نبقى على نسختنا
+  }
+}
+
 // إعادة المحاولة عند عودة الاتصال، وكل 30 ثانية احتياطاً
+const syncAll = () => flush().then(pullStructure).then(pullPoints);
 if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => { flush().then(pullStructure); });
-  setInterval(() => { flush().then(pullStructure); }, 30000);
+  window.addEventListener('online', syncAll);
+  setInterval(syncAll, 30000);
 }

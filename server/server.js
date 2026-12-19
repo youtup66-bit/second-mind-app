@@ -28,6 +28,9 @@ const USERS_FILE = path.join(DATA, 'users.json');
 const TASKS_FILE = path.join(DATA, 'tasks.json');
 const STRUCTURE_FILE = path.join(DATA, 'structure.json');
 const APPLIED_FILE = path.join(DATA, 'applied.json'); // معرّفات العمليات المطبّقة (لمنع التكرار)
+// نقاط المنتسبين وأعمالها (A112): مصدرها الخادم، يقرؤها ويكتبها المدير فقط (مخفية عن الموظفين)
+const POINTS_FILE = path.join(DATA, 'points.json');
+const POINTS_META = ['works', 'auto', 'since']; // orgWorks و pointsAuto و pointsSince في التطبيق
 const MAX_APPLIED = 5000;
 const UPDATE_FILE = path.join(DATA, 'update.json'); // نقطة الرجوع: الالتزام السابق والفرع
 const UPDATE_BRANCHES = ['main', 'dev']; // الفروع المسموح بالتحديث منها فقط
@@ -50,6 +53,7 @@ const MAX_WEB_TOTAL = 180 * 1024 * 1024;
 const MAX_WEB_RELEASES = 50;
 const KEEP_WEB_RELEASES = 5;
 const MAX_STRUCTURE = 2 * 1024 * 1024; // 2MB
+const MAX_SYNC = 8 * 1024 * 1024; // صندوق المزامنة: يتسع لترحيل النقاط أول مرة
 const ADMIN_FILE = path.join(DATA, 'admin.json');
 const ADMIN_HTML = path.join(__dirname, 'admin.html');
 const STARTED = Date.now();
@@ -73,6 +77,59 @@ const TYPES = {
 // ---------- التخزين ----------
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+// حالة النقاط: { records: {id: سجل مع _at}, deleted: {id: وقت الحذف}, meta: {works,auto,since}, metaAt: {...}, imported }
+function readPoints() {
+  const p = readJson(POINTS_FILE, null) || {};
+  return { records: p.records || {}, deleted: p.deleted || {}, meta: p.meta || {}, metaAt: p.metaAt || {}, imported: !!p.imported, savedAt: p.savedAt || 0 };
+}
+const cleanPointRec = (r) => {
+  if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !r.id || r.id.length > 120) return null;
+  const { acct, ...rest } = r; // نطاق الحساب على الجهاز لا يُحفظ على الخادم
+  return rest;
+};
+// تطبيق عملية نقاط واحدة؛ الأحدث يفوز لكل سجل ولكل إعداد
+function applyPointsOp(state, op) {
+  const at = Number(op.at) || Date.now();
+  const d = op.data || {};
+  if (op.kind === 'point') {
+    const rec = cleanPointRec(d);
+    if (!rec) return false;
+    const cur = state.records[rec.id];
+    if ((cur && Number(cur._at) > at) || Number(state.deleted[rec.id]) > at) return true; // أقدم من الموجود
+    state.records[rec.id] = { ...rec, _at: at };
+    delete state.deleted[rec.id];
+    return true;
+  }
+  if (op.kind === 'pointDel') {
+    const id = String(d.id || '');
+    if (!id || id.length > 120) return false;
+    const cur = state.records[id];
+    if (cur && Number(cur._at) > at) return true;
+    delete state.records[id];
+    state.deleted[id] = at;
+    return true;
+  }
+  if (op.kind === 'pointsMeta') {
+    for (const k of POINTS_META) {
+      if (!(k in d)) continue;
+      if (Number(state.metaAt[k]) > at) continue;
+      state.meta[k] = d[k];
+      state.metaAt[k] = at;
+    }
+    return true;
+  }
+  if (op.kind === 'pointsImport') {
+    // ترحيل ما في هاتف المدير أول مرة: يُدمج دون أن يمحو ما على الخادم
+    for (const r of Array.isArray(d.records) ? d.records.slice(0, 50000) : []) {
+      const rec = cleanPointRec(r);
+      if (rec && !state.records[rec.id] && !state.deleted[rec.id]) state.records[rec.id] = { ...rec, _at: Number(r._at) || at };
+    }
+    for (const k of POINTS_META) if (d.meta && k in d.meta && !(k in state.metaAt)) { state.meta[k] = d.meta[k]; state.metaAt[k] = at; }
+    state.imported = true;
+    return true;
+  }
+  return false;
 }
 function writeJson(file, data) {
   fs.mkdirSync(DATA, { recursive: true });
@@ -541,11 +598,13 @@ async function handleApi(req, res, pathname) {
 
   // صندوق المزامنة: كل عملية بمعرّف فريد، تُطبَّق مرة واحدة فقط، ويؤكد الخادم استلامها
   if (pathname === '/api/sync' && req.method === 'POST') {
-    const body = await readBody(req, MAX_STRUCTURE);
+    const body = await readBody(req, MAX_SYNC);
     const ops = Array.isArray(body.ops) ? body.ops.slice(0, 200) : [];
     const applied = readJson(APPLIED_FILE, []);
     const seen = new Set(applied);
     const acked = [];
+    let pointsState = null;
+    let pointsDirty = false;
     for (const op of ops) {
       if (!op || typeof op.id !== 'string' || op.id.length > 80) continue;
       if (seen.has(op.id)) { acked.push(op.id); continue; }
@@ -560,13 +619,27 @@ async function handleApi(req, res, pathname) {
         fs.mkdirSync(DATA, { recursive: true });
         fs.writeFileSync(`${STRUCTURE_FILE}.tmp`, JSON.stringify({ ...st, savedAt: Number(op.at) || Date.now(), savedBy: authUser.uid || user }));
         fs.renameSync(`${STRUCTURE_FILE}.tmp`, STRUCTURE_FILE);
+      } else if (['point', 'pointDel', 'pointsMeta', 'pointsImport'].includes(op.kind)) {
+        if (roleOf(user) !== 'manager') continue; // النقاط للمدير فقط
+        pointsState = pointsState || readPoints();
+        if (!applyPointsOp(pointsState, op)) continue;
+        pointsDirty = true;
       } else {
         continue; // أنواع أخرى تُضاف في المراحل التالية
       }
       seen.add(op.id); applied.push(op.id); acked.push(op.id);
     }
+    // النقاط تُكتب قبل تسجيل العمليات مطبّقة: إن فشلت الكتابة تُعاد العمليات لاحقاً
+    if (pointsDirty) writeJson(POINTS_FILE, { ...pointsState, savedAt: Date.now() });
     writeJson(APPLIED_FILE, applied.slice(-MAX_APPLIED));
     return sendJson(res, 200, { ok: true, acked });
+  }
+
+  // النقاط والأعمال (A112): للمدير فقط، فهي مخفية عن الموظفين
+  if (pathname === '/api/points' && req.method === 'GET') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
+    const p = readPoints();
+    return sendJson(res, 200, { ok: true, imported: p.imported, savedAt: p.savedAt, records: Object.values(p.records), deleted: p.deleted, meta: p.meta, metaAt: p.metaAt });
   }
 
   // الأعضاء: من لهم حسابات على الخادم وأدوارهم ومكانهم

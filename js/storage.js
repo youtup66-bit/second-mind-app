@@ -66,7 +66,7 @@ async function run(storeName, mode, fn) {
 const ACCOUNT_KEYS = new Set([
   'orgStructure', 'branchesPublished', 'placedMembers', 'ballInvites', 'removedStaff',
   'orgWorks', 'pointsSince', 'pointsAuto', 'orgReports', 'orgTasks', 'reminders', 'pwHints',
-  'orgRole', 'lastStructureBackupAt', 'groupSeenAt', 'groupSeenRooms', 'roomsPublished', 'roomNames',
+  'orgRole', 'lastStructureBackupAt', 'groupSeenAt', 'groupSeenRooms', 'roomsPublished', 'roomNames', 'pointsMetaAt', 'pointsDeleted',
 ]);
 let scope = null; // { acct, owner }
 const rawGet = (key) => run('settings', 'readonly', (s) => s.get(key));
@@ -101,7 +101,32 @@ export async function getSetting(key, fallback = null) {
 }
 export async function setSetting(key, value) {
   const k = await scopedKey(key);
+  const out = await run('settings', 'readwrite', (s) => s.put(value, k));
+  if (POINTS_META_KEYS[key]) syncPoints('pointsMeta', { [POINTS_META_KEYS[key]]: value }, key);
+  return out;
+}
+// للمزامنة القادمة من الخادم: تكتب دون أن تُعيد إرسال التغيير إليه
+export async function setSettingLocal(key, value) {
+  const k = await scopedKey(key);
   return run('settings', 'readwrite', (s) => s.put(value, k));
+}
+
+// ---- مزامنة النقاط مع خادم المؤسسة (A112): الخادم مصدرها، وكل تغيير عند المدير يُرسل إليه ----
+// إعدادات النقاط التي تُزامن، وأسماؤها على الخادم
+export const POINTS_META_KEYS = { orgWorks: 'works', pointsAuto: 'auto', pointsSince: 'since' };
+async function syncPoints(kind, data, metaKey = null) {
+  try {
+    if ((await getSetting('orgRole', null)) !== 'manager') return;
+    if (metaKey) { // وقت آخر تغيير لكل إعداد، ليفوز الأحدث عند المزامنة
+      const at = (await getSetting('pointsMetaAt', {})) || {};
+      await setSettingLocal('pointsMetaAt', { ...at, [POINTS_META_KEYS[metaKey]]: Date.now() });
+    }
+    if (!(await getSetting('pointsServer', false))) return; // الخادم لا يدعم النقاط بعد (قديم): تُطابَق حين يدعمها
+    const { lanOn } = await import('./lan.js');
+    if (!(await lanOn().catch(() => false))) return; // بلا شبكة داخلية: تُطابَق عند أول اتصال
+    const { enqueue } = await import('./outbox.js');
+    await enqueue(kind, data);
+  } catch { /* تُطابَق في المزامنة التالية */ }
 }
 export async function deleteSetting(key) {
   const k = await scopedKey(key);
@@ -267,12 +292,29 @@ export const clearGroup = () => run('group', 'readwrite', (s) => s.clear());
 // { id, user, workId, workName, points, count, at, msgId?, quote?, status: 'suggested'|'approved'|'rejected', source: 'ai'|'manual' }
 // نطاق الحساب: سجلات النقاط لحساب غير حساب الجهاز الأول تحمل معرّفه، ولا تُقرأ إلا به
 const pointAcct = async () => { const { acct, owner } = await loadScope(); return acct && acct !== owner ? acct : null; };
+// _at: وقت آخر تغيير للسجل، ليفوز الأحدث عند المزامنة مع الخادم
 export async function putPoint(p) {
+  const { acct: _a, ...clean } = { ...p, _at: Date.now() };
+  await putPointLocal(clean);
+  syncPoints('point', clean);
+}
+export async function deletePoint(id) {
+  await deletePointLocal(id);
+  // أثر الحذف يبقى حتى يؤكده الخادم، فلا يعيد السجلَ إن حُذف والشبكة الداخلية مغلقة
+  if ((await getSetting('orgRole', null)) === 'manager') {
+    const tomb = (await getSetting('pointsDeleted', {})) || {};
+    tomb[id] = Date.now();
+    await setSettingLocal('pointsDeleted', Object.fromEntries(Object.entries(tomb).slice(-3000)));
+  }
+  syncPoints('pointDel', { id });
+}
+// للمزامنة القادمة من الخادم: دون إعادة إرسال
+export async function putPointLocal(p) {
   const a = await pointAcct();
   const rec = a ? { ...p, acct: a } : p;
   return run('points', 'readwrite', (s) => s.put(rec));
 }
-export const deletePoint = (id) => run('points', 'readwrite', (s) => s.delete(id));
+export const deletePointLocal = (id) => run('points', 'readwrite', (s) => s.delete(id));
 // حذف رسالة مجموعة بمعرّفها (يستعمله الحذف النهائي لموظف محذوف)
 export const deleteGroupMessage = (id) => run('group', 'readwrite', (s) => s.delete(gKey(id)));
 export async function getPoints() {

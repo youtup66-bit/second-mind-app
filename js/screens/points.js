@@ -41,7 +41,7 @@ export async function mount(root) {
   root.innerHTML = `
     <div class="pts">
       ${staffTabs('points')}
-      <p class="muted pts-private">النقاط على جهازك فقط، ولا يراها أي موظف.</p>
+      <p class="muted pts-private">النقاط لك وحدك ولا يراها أي موظف، وتُحفظ على خادم المؤسسة عند الاتصال بشبكته.</p>
       <div class="pts-periods" role="radiogroup" aria-label="الفترة">
         ${Object.entries(PERIODS).map(([k, l]) => `<button type="button" data-p="${k}" role="radio">${l}</button>`).join('')}
       </div>
