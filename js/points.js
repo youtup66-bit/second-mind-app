@@ -115,7 +115,7 @@ export async function scan() {
     const since = await getSetting('pointsSince', Date.now());
     const auto = await isAuto();
     const members = groupMembers();
-    const queue = (await getGroupMessages()).filter((m) => !m.mine && !m.pointsChecked && m.text && m.sentAt >= since
+    const queue = (await getGroupMessages()).filter((m) => !m.mine && !m.pointsChecked && !m.viaServer && m.text && m.sentAt >= since
       && members.get(m.from)?.role !== 'manager' && countsForPoints(m));
     let found = 0;
     // المؤشَّرة أولاً: لا تحتاج ذكاءً، فلا يوقفها غياب المفتاح أو الإنترنت

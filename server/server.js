@@ -31,6 +31,13 @@ const APPLIED_FILE = path.join(DATA, 'applied.json'); // معرّفات العم
 // نقاط المنتسبين وأعمالها (A112): مصدرها الخادم، يقرؤها ويكتبها المدير فقط (مخفية عن الموظفين)
 const POINTS_FILE = path.join(DATA, 'points.json');
 const POINTS_META = ['works', 'auto', 'since']; // orgWorks و pointsAuto و pointsSince في التطبيق
+// أرشيف محادثات المدير: نسخة واحدة على الخادم تتطابق معها كل أجهزته (الهاتف وبرنامج الكمبيوتر).
+// النصوص في ملف واحد، والصور كل واحدة في ملف لئلا يكبر ملف الأرشيف. للمدير وحده، ولا تعرضه لوحة الإدارة.
+const MSGS_FILE = path.join(DATA, 'messages.json');
+const MSG_IMG_DIR = path.join(DATA, 'msg-images');
+const MAX_MSG_IMAGE = 30 * 1024 * 1024; // نحو 25 ميجابايت كأكبر ملف مقطّع في التطبيق
+const MSG_ID = /^[A-Za-z0-9_-]{1,120}$/;
+const MAX_MSG_BODY = 34 * 1024 * 1024; // دفعة واحدة قد تحمل ملفاً كبيراً
 const MAX_APPLIED = 5000;
 const UPDATE_FILE = path.join(DATA, 'update.json'); // نقطة الرجوع: الالتزام السابق والفرع
 const UPDATE_BRANCHES = ['main', 'dev']; // الفروع المسموح بالتحديث منها فقط
@@ -144,6 +151,42 @@ function applyPointsOp(state, op) {
     return true;
   }
   return false;
+}
+// حالة الأرشيف: { seq, records: {mid: رسالة بلا صورة مع _at و_seq وhasImage}, deleted: {mid: {at, _seq}} }
+function readMsgs() {
+  const m = readJson(MSGS_FILE, null) || {};
+  return { seq: Number(m.seq) || 0, records: m.records || {}, deleted: m.deleted || {} };
+}
+const msgImageFile = (mid) => path.join(MSG_IMG_DIR, `${mid}.txt`);
+// رسالة واحدة: الأحدث يفوز (_at). الصورة تُحفظ في ملفها، ويبقى في السجل hasImage فقط
+function applyMsg(state, raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  const mid = String(raw.mid || raw.id || '');
+  if (!MSG_ID.test(mid)) return false;
+  const at = Number(raw._at) || 0;
+  const cur = state.records[mid];
+  if ((cur && Number(cur._at) >= at) || Number(state.deleted[mid]?.at) >= at) return true; // الموجود أحدث أو مساوٍ
+  const { image, acct, _srv, viaServer, id, ...rest } = raw; // نطاق الحساب وحالة المزامنة على الجهاز لا تُحفظ
+  let hasImage = !!cur?.hasImage;
+  if (typeof image === 'string' && image) {
+    if (image.length > MAX_MSG_IMAGE) return false;
+    fs.mkdirSync(MSG_IMG_DIR, { recursive: true });
+    fs.writeFileSync(msgImageFile(mid), image);
+    hasImage = true;
+  }
+  state.records[mid] = { ...rest, mid, _at: at, _seq: ++state.seq, hasImage };
+  delete state.deleted[mid];
+  return true;
+}
+function applyMsgDel(state, raw) {
+  const mid = String(raw?.id || '');
+  const at = Number(raw?.at) || 0;
+  if (!MSG_ID.test(mid) || !at) return false;
+  if (Number(state.records[mid]?._at) > at) return true;
+  delete state.records[mid];
+  state.deleted[mid] = { at, _seq: ++state.seq };
+  fs.rmSync(msgImageFile(mid), { force: true });
+  return true;
 }
 function writeJson(file, data) {
   fs.mkdirSync(DATA, { recursive: true });
@@ -673,6 +716,45 @@ async function handleApi(req, res, pathname) {
     if (r !== 'manager' && !(r === 'developer' && devCan(r, 'points'))) return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
     const p = readPoints();
     return sendJson(res, 200, { ok: true, imported: p.imported, savedAt: p.savedAt, records: Object.values(p.records), deleted: p.deleted, meta: p.meta, metaAt: p.metaAt });
+  }
+
+  // أرشيف محادثات المدير (للمدير وحده): رفع ما تغيّر على جهاز، وسحب ما تغيّر منذ آخر مرة (since = رقم تسلسلي)
+  if (pathname === '/api/messages' && req.method === 'POST') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
+    const body = await readBody(req, MAX_MSG_BODY);
+    const state = readMsgs();
+    const acked = [];
+    for (const m of Array.isArray(body.msgs) ? body.msgs.slice(0, 300) : []) if (applyMsg(state, m)) acked.push(String(m.mid || m.id));
+    const ackedDel = [];
+    for (const d of Array.isArray(body.dels) ? body.dels.slice(0, 1000) : []) if (applyMsgDel(state, d)) ackedDel.push(String(d.id));
+    if (acked.length || ackedDel.length) writeJson(MSGS_FILE, state);
+    return sendJson(res, 200, { ok: true, acked, ackedDel, seq: state.seq });
+  }
+  if (pathname === '/api/messages' && req.method === 'GET') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
+    const query = new URL(req.url, "http://x").searchParams;
+    const since = Number(query.get("since")) || 0;
+    const state = readMsgs();
+    const LIMIT = 500;
+    const changed = Object.values(state.records).filter((r) => r._seq > since).sort((a, b) => a._seq - b._seq);
+    const dels = Object.entries(state.deleted).filter(([, d]) => d._seq > since).map(([id, d]) => ({ id, at: d.at, _seq: d._seq }));
+    const all = [...changed.map((r) => ({ t: 'r', s: r._seq, r })), ...dels.map((d) => ({ t: 'd', s: d._seq, d }))].sort((a, b) => a.s - b.s);
+    const page = all.slice(0, LIMIT);
+    return sendJson(res, 200, {
+      ok: true,
+      records: page.filter((x) => x.t === 'r').map((x) => x.r),
+      deleted: page.filter((x) => x.t === 'd').map((x) => x.d),
+      seq: page.length ? page[page.length - 1].s : state.seq,
+      more: all.length > LIMIT,
+      total: Object.keys(state.records).length,
+    });
+  }
+  if (pathname === '/api/messages/image' && req.method === 'GET') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
+    const mid = String(new URL(req.url, "http://x").searchParams.get("id") || "");
+    if (!MSG_ID.test(mid)) return sendJson(res, 400, { ok: false, error: 'bad id' });
+    try { return sendJson(res, 200, { ok: true, image: fs.readFileSync(msgImageFile(mid), 'utf8') }); }
+    catch { return sendJson(res, 404, { ok: false, error: 'not found' }); }
   }
 
   // الأعضاء: من لهم حسابات على الخادم وأدوارهم ومكانهم

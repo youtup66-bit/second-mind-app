@@ -27,7 +27,7 @@ export async function enrich() {
   running = true;
   try {
     const queue = (await getGroupMessages())
-      .filter((m) => !m.mindChecked && enrichesMind(roomOf(m)))
+      .filter((m) => !m.mindChecked && !m.viaServer && enrichesMind(roomOf(m)))
       .sort((a, b) => a.sentAt - b.sentAt)
       .slice(0, PER_RUN);
     let changed = 0;

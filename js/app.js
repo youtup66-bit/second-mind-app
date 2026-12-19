@@ -214,6 +214,7 @@ async function refreshBadge() {
   }
 }
 groupEvents.addEventListener('message', refreshBadge);
+groupEvents.addEventListener('archive', refreshBadge);
 // صوت للرسائل الواردة الحديثة فقط (لا للرسائل المرسلة من هذا الجهاز ولا للقديمة عند التحميل)، مرة كل ثانيتين
 let lastMsgChime = 0;
 groupEvents.addEventListener('message', async (e) => {

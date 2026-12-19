@@ -66,7 +66,7 @@ async function run(storeName, mode, fn) {
 const ACCOUNT_KEYS = new Set([
   'orgStructure', 'branchesPublished', 'placedMembers', 'ballInvites', 'removedStaff',
   'orgWorks', 'pointsSince', 'pointsAuto', 'orgReports', 'orgTasks', 'reminders', 'pwHints',
-  'orgRole', 'lastStructureBackupAt', 'groupSeenAt', 'groupSeenRooms', 'roomsPublished', 'roomNames', 'pointsMetaAt', 'pointsDeleted',
+  'orgRole', 'lastStructureBackupAt', 'groupSeenAt', 'groupSeenRooms', 'roomsPublished', 'roomNames', 'pointsMetaAt', 'pointsDeleted', 'groupDeleted', 'msgSeq', 'msgServer',
 ]);
 let scope = null; // { acct, owner }
 const rawGet = (key) => run('settings', 'readonly', (s) => s.get(key));
@@ -274,7 +274,13 @@ const isOwner = () => !groupAcct || groupAcct === groupOwner;
 const gKey = (mid) => (isOwner() ? mid : `${groupAcct}|${mid}`);
 const fromRec = (r) => r && ({ ...r, id: r.mid || r.id });
 const mineRec = (r) => (isOwner() ? !r.acct || r.acct === groupOwner : r.acct === groupAcct);
-export const putGroupMessage = (m) =>
+// كل تغيير يُختم بوقته (_at) ويُعلَّم غير مرفوع (_srv)، ليُرفع إلى أرشيف المدير على الخادم (msg-sync.js)
+export async function putGroupMessage(m) {
+  await putGroupMessageLocal({ ...m, _at: Date.now(), _srv: false });
+  import('./msg-sync.js').then((x) => x.scheduleMsgSync()).catch(() => {});
+}
+// للمزامنة: دون ختم جديد ولا رفع
+export const putGroupMessageLocal = (m) =>
   run('group', 'readwrite', (s) => s.put({ ...m, id: gKey(m.id), mid: m.id, ...(groupAcct ? { acct: groupAcct } : {}) }));
 export const getGroupMessage = (id) => run('group', 'readonly', (s) => s.get(gKey(id))).then(fromRec);
 // تعديل حقول رسالة دون الكتابة فوق ما غيّرته عملية أخرى (النقاط والإثراء يعملان معاً)
@@ -316,7 +322,17 @@ export async function putPointLocal(p) {
 }
 export const deletePointLocal = (id) => run('points', 'readwrite', (s) => s.delete(id));
 // حذف رسالة مجموعة بمعرّفها (يستعمله الحذف النهائي لموظف محذوف)
-export const deleteGroupMessage = (id) => run('group', 'readwrite', (s) => s.delete(gKey(id)));
+export async function deleteGroupMessage(id) {
+  await deleteGroupMessageLocal(id);
+  // أثر الحذف يُرفع إلى أرشيف المدير، فلا تعيد الأجهزة الأخرى الرسالة
+  if ((await getSetting('orgRole', null)) === 'manager') {
+    const tomb = (await getSetting('groupDeleted', {})) || {};
+    tomb[id] = Date.now();
+    await setSettingLocal('groupDeleted', Object.fromEntries(Object.entries(tomb).slice(-3000)));
+    import('./msg-sync.js').then((x) => x.scheduleMsgSync()).catch(() => {});
+  }
+}
+export const deleteGroupMessageLocal = (id) => run('group', 'readwrite', (s) => s.delete(gKey(id)));
 export async function getPoints() {
   const a = await pointAcct();
   const all = (await run('points', 'readonly', (s) => s.getAll())) || [];

@@ -342,12 +342,18 @@ export async function mountMode(root, mode) {
       say('لم تُرسل: القواعد في Firebase قديمة. انسخ قواعد الحماية الجديدة والصقها في Firestore ← Rules ← Publish.');
     }
   };
+  // دفعة كبيرة من أرشيف الخادم (أجهزة المدير الأخرى) أو رسالة حُذفت: نعيد فتح المحادثة نفسها
+  const onArchive = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
+  groupEvents.addEventListener('archive', onArchive);
+  groupEvents.addEventListener('remove', onArchive);
   groupEvents.addEventListener('message', onMsg);
   groupEvents.addEventListener('update', onUpdate);
   groupEvents.addEventListener('members', renderStatus);
   groupEvents.addEventListener('rooms', renderStatus);
   groupEvents.addEventListener('status', renderStatus);
   cleanup.push(() => {
+    groupEvents.removeEventListener('archive', onArchive);
+    groupEvents.removeEventListener('remove', onArchive);
     groupEvents.removeEventListener('message', onMsg);
     groupEvents.removeEventListener('update', onUpdate);
     groupEvents.removeEventListener('members', renderStatus);
@@ -843,7 +849,7 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
     } catch (err) { root.querySelector('#g-note').textContent = err.message; root.querySelector('#g-note').hidden = false; }
   });
   const onAny = () => { render().catch(() => {}); };
-  const EVS = ['message', 'update', 'rooms', 'status', 'seen', 'members', 'contacts'];
+  const EVS = ['message', 'update', 'rooms', 'status', 'seen', 'members', 'contacts', 'archive', 'remove'];
   for (const ev of EVS) groupEvents.addEventListener(ev, onAny);
   cleanup.push(() => { for (const ev of EVS) groupEvents.removeEventListener(ev, onAny); });
   await render();

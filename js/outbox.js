@@ -183,8 +183,11 @@ export async function pullPoints() {
 }
 
 // إعادة المحاولة عند عودة الاتصال، وكل 30 ثانية احتياطاً
-const syncAll = () => flush().then(pullStructure).then(pullPoints);
+// أرشيف المحادثات بعد النقاط: لكل أجهزة المدير نسخة واحدة على الخادم
+const syncAll = () => flush().then(pullStructure).then(pullPoints)
+  .then(() => import('./msg-sync.js')).then((x) => x.syncMessages()).catch(() => {});
 if (typeof window !== 'undefined') {
   window.addEventListener('online', syncAll);
   setInterval(syncAll, 30000);
+  setTimeout(syncAll, 4000); // عند الفتح: لا ننتظر نصف دقيقة
 }

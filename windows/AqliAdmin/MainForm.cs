@@ -810,78 +810,254 @@ namespace AqliAdmin
             BuildLogin();
         }
 
+        // شاشة البداية (A113): دخولان، المدير يرى كل شيء، والمطوّر يرى الهيكل بلا محتوى.
+        // كل دخول يفتح التطبيق نفسه من خادم المؤسسة في نافذة Edge بملف تعريف مستقل،
+        // فتبقى جلسة المدير وجلسة المطوّر منفصلتين، والخادم يفرض صلاحيات كل حساب.
         private void BuildLogin()
         {
-            var page = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 2 };
-            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
-            page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            InitializeNetworkSettingsDialog();
+            ShowStartScreen();
+        }
 
+        private void ShowStartScreen()
+        {
+            var page = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 4 };
+            page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
             var title = new Label
             {
-                Text = "إدارة المؤسسة على هذا الكمبيوتر",
+                Text = "عقلي الثاني على هذا الكمبيوتر",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.BottomCenter,
                 Font = new Font(Font.FontFamily, 22F, FontStyle.Bold)
             };
+            var hint = new Label
+            {
+                Text = "اختر طريقة الدخول",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.DarkGray
+            };
+            var choices = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight, // النافذة معكوسة (RTL) فيبدأ الترتيب من اليمين
+                Padding = new Padding(16),
+                WrapContents = true
+            };
+            choices.Controls.Add(MakeTile("login-manager", "دخول المدير", "👑", "يرى كل شيء: المحادثات والنقاط والتقارير والإدارة", 260, 190, () => ShowTiles(true)));
+            choices.Controls.Add(MakeTile("login-developer", "دخول المطوّر", "🧭", "يرى الهيكل والمجموعات بلا محتوى، بما يسمح به المدير", 260, 190, () => ShowTiles(false)));
+            // التوسيط: هامش متساوٍ على الجانبين
+            choices.Resize += (s, e) =>
+            {
+                var used = choices.Controls.Cast<Control>().Sum(c => c.Width + c.Margin.Horizontal);
+                var side = Math.Max(16, (choices.ClientSize.Width - used) / 2);
+                choices.Padding = new Padding(side, 24, side, 16);
+            };
+            var version = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.DarkGray };
+            page.Controls.Add(title, 0, 0);
+            page.Controls.Add(hint, 0, 1);
+            page.Controls.Add(choices, 0, 2);
+            page.Controls.Add(version, 0, 3);
+            ShowLauncherPage(page);
+            var ignored = ShowWebVersionAsync(version);
+        }
+
+        private void ShowTiles(bool manager)
+        {
+            var page = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 3 };
+            page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+            page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+            var header = new Panel { Dock = DockStyle.Fill };
+            var title = new Label
+            {
+                Text = manager ? "👑 المدير" : "🧭 المطوّر (للقراءة فقط)",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font(Font.FontFamily, 16F, FontStyle.Bold)
+            };
+            var switchLogin = new Button { Text = "تبديل الدخول", Dock = DockStyle.Left, Width = 140 };
+            switchLogin.Click += (s, e) => ShowStartScreen();
+            header.Controls.Add(title);
+            header.Controls.Add(switchLogin);
             _launcherIcons = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
-                FlowDirection = FlowDirection.RightToLeft,
+                FlowDirection = FlowDirection.LeftToRight, // النافذة معكوسة (RTL) فيبدأ الترتيب من اليمين
                 Padding = new Padding(16),
                 WrapContents = true
             };
-            var structureButton = new Button
+            if (manager)
             {
-                Name = "organization-structure",
-                AccessibleName = "هيكل المؤسسة",
-                Text = "هيكل المؤسسة",
-                Width = 190,
-                Height = 140,
-                Font = new Font(Font.FontFamily, 11F, FontStyle.Bold),
-                TextAlign = ContentAlignment.BottomCenter,
-                Image = CreateStructureIcon(),
-                ImageAlign = ContentAlignment.TopCenter,
-                TextImageRelation = TextImageRelation.ImageAboveText
-            };
-            structureButton.Click += (s, e) => ShowOrganizationStructure();
-            _launcherIcons.Controls.Add(structureButton);
-            var networkButton = new Button
+                // نسخة من تطبيق المدير: كل مربع يفتح شاشته من التطبيق نفسه
+                AddAppTile("المحادثات", "💬", "chats", true);
+                AddAppTile("المهام", "📌", "tasks", true);
+                AddAppTile("المنتسبين", "👥", "staff", true);
+                AddAppTile("النقاط", "⭐", "points", true);
+                AddAppTile("التقارير", "📊", "reports", true);
+                AddAppTile("العقل", "🧠", "mind", true);
+                AddAppTile("المؤسسة", "🏢", "org", true);
+                AddAppTile("الإعدادات", "⚙", "settings", true);
+                _launcherIcons.Controls.Add(MakeTile("organization-structure", "هيكل المؤسسة", null, "تعديل الهيكل على الخادم", 190, 140, ShowOrganizationStructure, CreateStructureIcon()));
+            }
+            else
             {
-                Name = "network",
-                AccessibleName = "Network",
-                Text = "Network",
-                Width = 190,
-                Height = 140,
-                Font = new Font(Font.FontFamily, 11F, FontStyle.Bold),
-                TextAlign = ContentAlignment.BottomCenter,
-                Image = CreateLauncherIcon(false),
-                ImageAlign = ContentAlignment.TopCenter,
-                TextImageRelation = TextImageRelation.ImageAboveText
-            };
-            networkButton.Click += (s, e) => ShowNetworkSettings();
-            _launcherIcons.Controls.Add(networkButton);
-            var updatesButton = new Button
+                AddAppTile("النظرة", "🧭", "chats", false);
+                AddAppTile("الإعدادات", "⚙", "settings", false);
+            }
+            // يبقيان للدخولين: الشبكة وتحديث التطبيقات
+            _launcherIcons.Controls.Add(MakeTile("network", "Network", null, "الشبكة وعنوان الخادم والحسابات", 190, 140, ShowNetworkSettings, CreateLauncherIcon(false)));
+            _launcherIcons.Controls.Add(MakeTile("app-updates", "تحديث التطبيقات", null, "نسخ الويب والهاتف", 190, 140, ShowAppUpdates, CreateLauncherIcon(true)));
+            var note = new Label
             {
-                Name = "app-updates",
-                AccessibleName = "تحديث التطبيقات",
-                Text = "تحديث التطبيقات",
-                Width = 190,
-                Height = 140,
-                Font = new Font(Font.FontFamily, 11F, FontStyle.Bold),
-                TextAlign = ContentAlignment.BottomCenter,
-                Image = CreateLauncherIcon(true),
-                ImageAlign = ContentAlignment.TopCenter,
-                TextImageRelation = TextImageRelation.ImageAboveText
+                Text = manager
+                    ? "أول مرة: سجّل الدخول في النافذة بحساب المدير، ويبقى الدخول محفوظاً لهذا الخيار."
+                    : "أول مرة: سجّل الدخول في النافذة بحساب المطوّر. ما يراه يقرره المدير من الإعدادات ← «ما يراه المطوّر».",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.DarkGray
             };
-            updatesButton.Click += (s, e) => ShowAppUpdates();
-            _launcherIcons.Controls.Add(updatesButton);
-            page.Controls.Add(title, 0, 0);
+            page.Controls.Add(header, 0, 0);
             page.Controls.Add(_launcherIcons, 0, 1);
-            InitializeNetworkSettingsDialog();
+            page.Controls.Add(note, 0, 2);
+            ShowLauncherPage(page);
+        }
+
+        private void ShowLauncherPage(Control page)
+        {
+            var old = _launcherPage;
+            Controls.Clear();
             Controls.Add(page);
             _launcherPage = page;
-            ApplyWindowsTheme(this);
+            ApplyWindowsTheme(page);
+            // المربعات بلون واحد هادئ (الثيم يلوّن بعض الأزرار بلون التمييز فتختفي أيقونتها)
+            foreach (var tile in AllControls(page).OfType<Button>().Where(b => "tile".Equals(b.Tag)))
+            {
+                tile.BackColor = UiSurfaceAlt;
+                tile.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 66, 104);
+            }
+            if (old != null && old != page) old.Dispose();
+        }
+
+        private static IEnumerable<Control> AllControls(Control root)
+        {
+            foreach (Control child in root.Controls)
+            {
+                yield return child;
+                foreach (var inner in AllControls(child)) yield return inner;
+            }
+        }
+
+        private void AddAppTile(string text, string emoji, string route, bool manager)
+        {
+            _launcherIcons.Controls.Add(MakeTile("app-" + route, text, emoji, null, 190, 140, () => OpenAppWindow(route, manager)));
+        }
+
+        private Button MakeTile(string name, string text, string emoji, string tip, int width, int height, Action onClick, Image image = null)
+        {
+            var button = new Button
+            {
+                Name = name,
+                AccessibleName = text,
+                Text = text,
+                Width = width,
+                Height = height,
+                Margin = new Padding(10),
+                Font = new Font(Font.FontFamily, 11F, FontStyle.Bold),
+                TextAlign = ContentAlignment.BottomCenter,
+                Image = image ?? CreateEmojiIcon(emoji, height > 160 ? 64 : 48),
+                ImageAlign = ContentAlignment.TopCenter,
+                TextImageRelation = TextImageRelation.ImageAboveText,
+                Cursor = Cursors.Hand,
+                Tag = "tile"
+            };
+            if (!String.IsNullOrEmpty(tip)) new ToolTip().SetToolTip(button, tip);
+            button.Click += (s, e) => onClick();
+            return button;
+        }
+
+        private static Bitmap CreateEmojiIcon(string emoji, int size)
+        {
+            var bitmap = new Bitmap(size, size);
+            using (var graphics = Graphics.FromImage(bitmap))
+            using (var font = new Font("Segoe UI Emoji", size * 0.5f, GraphicsUnit.Pixel))
+            {
+                graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                TextRenderer.DrawText(graphics, emoji ?? "", font, new Rectangle(0, 0, size, size), UiText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            return bitmap;
+        }
+
+        private string LocalAppUrl(string route)
+        {
+            if (_serverUrl == null || String.IsNullOrWhiteSpace(_serverUrl.Text)) UpdateLocalAdminAddress();
+            var baseUrl = _serverUrl == null || String.IsNullOrWhiteSpace(_serverUrl.Text) ? "http://127.0.0.1:8081" : _serverUrl.Text.Trim().TrimEnd('/');
+            return baseUrl + "/#/" + route;
+        }
+
+        // نافذة تطبيق (بلا شريط عنوان المتصفح) من خادم المؤسسة على هذا الجهاز؛ ملف تعريف منفصل لكل دخول
+        private void OpenAppWindow(string route, bool manager)
+        {
+            var url = LocalAppUrl(route);
+            var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AqliSecond", manager ? "app-manager" : "app-developer");
+            var edge = FindEdge();
+            try
+            {
+                if (edge != null)
+                {
+                    Directory.CreateDirectory(profile);
+                    Process.Start(new ProcessStartInfo(edge,
+                        "--app=\"" + url + "\" --user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --lang=ar --disable-features=Translate")
+                    { UseShellExecute = false });
+                }
+                else Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "تعذّر فتح التطبيق: " + ex.Message, "عقلي الثاني", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private static string FindEdge()
+        {
+            var candidates = new[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Edge", "Application", "msedge.exe")
+            };
+            return candidates.FirstOrDefault(File.Exists);
+        }
+
+        // رقم نسخة التطبيق على الخادم مقابل آخر نسخة منشورة، ليعرف المدير هل يحدّث نسخة الخادم
+        private async Task ShowWebVersionAsync(Label label)
+        {
+            label.Text = "أقرأ رقم نسخة التطبيق…";
+            Func<string, string> versionOf = text =>
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(text ?? "", @"const VERSION = (\d+)");
+                return m.Success ? m.Groups[1].Value : "";
+            };
+            string local = "", published = "";
+            using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) })
+            {
+                try { local = versionOf(await client.GetStringAsync(LocalAppUrl("").Replace("/#/", "/sw.js"))); } catch { }
+                try { published = versionOf(await client.GetStringAsync("https://youtup66-bit.github.io/second-mind-app/dev/sw.js")); } catch { }
+            }
+            if (label.IsDisposed) return;
+            if (local == "") { label.Text = "خادم المؤسسة لا يعمل على هذا الجهاز. شغّله من Network."; return; }
+            int l, p;
+            if (Int32.TryParse(local, out l) && Int32.TryParse(published, out p) && p > l)
+                label.Text = "نسخة التطبيق على الخادم " + l + "، وآخر نسخة منشورة " + p + ". حدّث نسخة الخادم من «تحديث التطبيقات» ليطابق الهاتف.";
+            else label.Text = "نسخة التطبيق على الخادم: " + local;
         }
 
         private static Bitmap CreateStructureIcon()
