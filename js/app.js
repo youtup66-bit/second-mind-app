@@ -60,6 +60,8 @@ setTimeout(hideSplash, 4000);
 let lastRoute = '';
 async function navigate() {
   const myNav = ++navId;
+  await roleReady;
+  if (myNav !== navId) return;
   const hasExplicitRoute = Boolean(location.hash);
   // رئيس القسم يبدأ من المحادثات (المساعد كرة فيها)، والموظف من الأعمال
   let name = location.hash.replace(/^#\//, '').split('?')[0] || (role === 'employee' ? 'chats' : role === 'manager' ? 'chats' : 'org');
@@ -238,10 +240,11 @@ function applyNoCompanion() {
   }
 }
 
-(async () => {
+// الدور المحفوظ يُقرأ قبل أول توجيه، وإلا فتح التطبيق على «المؤسسة» بدل المحادثات
+const roleReady = (async () => {
   applyRole(await getSetting('orgRole', null));
   applyNoCompanion();
-})();
+})().catch(() => {});
 
 // الإعدادات تُعلن عن تغييراتها فنحدّث المساعد الطافي فوراً
 window.addEventListener('sm:setting', (e) => {
