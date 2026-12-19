@@ -2,7 +2,7 @@
 // وكل مجموعة محادثة مستقلة (نصوص وصور وكلام يتحول إلى نص). ‎#/group‎ القائمة · ‎#/group?room=…‎ المحادثة
 import {
   startGroupSync, groupEvents, groupMe, groupMembers, groupOnline, groupRooms, sendGroup, resend, markSeen, compressImage, compressVideo, blobToDataUrl, chunkMax,
-  GENERAL, roomOf, unreadByRoom, roomNameOf, groupBranch, isChatRoom, groupInvites, myContacts, saveChat, deleteChat, acceptInvite, declineInvite, leaveChat,
+  GENERAL, roomOf, unreadByRoom, roomNameOf, groupBranch, isChatRoom, isNetChat, groupInvites, myContacts, saveChat, deleteChat, acceptInvite, declineInvite, leaveChat,
 } from '../group.js';
 import { PALETTE } from '../org-structure.js';
 import { getGroupMessages, getSetting } from '../storage.js';
@@ -112,7 +112,7 @@ export async function mountMode(root, mode) {
           <span class="wa-avatar wa-avatar--group" id="g-avatar" aria-hidden="true"></span>
           <span class="wa-head__text"><b id="g-name"></b><small id="g-status"></small></span>
         </div>
-        ${isChatRoom(room) ? '<span class="g-net" id="g-net" title="الرسائل تمر عبر الإنترنت" aria-label="يعمل عبر الإنترنت">☁️ نت</span>' : '<span class="g-net g-net--lan" id="g-net" title="الرسائل تمر عبر خادم المؤسسة" aria-label="يعمل عبر الشبكة الداخلية">🏢 شبكة داخلية</span>'}
+        ${isNetChat(room) ? '<span class="g-net" id="g-net" title="الرسائل تمر عبر الإنترنت" aria-label="يعمل عبر الإنترنت">☁️ نت</span>' : '<span class="g-net g-net--lan" id="g-net" title="الرسائل تمر عبر خادم المؤسسة" aria-label="يعمل عبر الشبكة الداخلية">🏢 شبكة داخلية</span>'}
         <button type="button" class="text-btn g-edit" id="g-edit" hidden></button>
       </header>
       <p class="wa-note" id="g-note" hidden role="status"></p>
@@ -388,7 +388,9 @@ const KIND = { division: 'شعبة', unit: 'وحدة', section: 'قسم وحدة
 // ---- إنشاء مجموعة محادثة أو تعديلها ----
 // الأعضاء: من في وحدتك وما تحتها تختارهم مباشرة (والمدير يختار أي موظف)؛
 // ومن هو أعلى منك تكتب اسمه فتصله دعوة ينضم بها بنفسه.
-function openEditor(root, g = null) {
+// net: 'lan' محادثة داخلية عبر خادم المؤسسة، أو 'cloud' من «محادثات نت»؛ نوع المجموعة القائمة من معرّفها
+function openEditor(root, g = null, netArg = 'lan') {
+  const net = g ? (isNetChat(g.id) ? 'cloud' : 'lan') : netArg;
   root.querySelector('.g-sheet')?.remove();
   const me = groupMe();
   const all = groupMembers();
@@ -405,7 +407,7 @@ function openEditor(root, g = null) {
   el.className = 'sheet g-sheet';
   el.innerHTML = `
     <form class="sheet__panel sheet__panel--tall" role="dialog" aria-label="${g ? 'تعديل المجموعة' : 'مجموعة جديدة'}">
-      <p class="sheet__title">${g ? 'تعديل المجموعة' : 'مجموعة محادثة جديدة'}</p>
+      <p class="sheet__title">${g ? 'تعديل المجموعة' : net === 'cloud' ? 'مجموعة جديدة في محادثات نت' : 'مجموعة محادثة جديدة'}</p>
       <input id="ge-name" maxlength="60" required placeholder="اسم المجموعة، مثل: فريق المناوبة" value="${esc(g?.name || '')}">
       <div class="g-colors" role="radiogroup" aria-label="اللون">${PALETTE.map((c) => `<button type="button" class="g-color" data-c="${c}" style="background:${c}" aria-label="لون" aria-checked="${c === color}" role="radio"></button>`).join('')}</div>
       <div class="g-scroll">
@@ -469,7 +471,7 @@ function openEditor(root, g = null) {
         members: [...el.querySelectorAll('.g-pick input:checked')].map((x) => x.value),
         invited: [...invited],
         enrich: $('#ge-enrich').checked,
-        net: 'cloud', // «محادثات نت» على Firebase دائماً؛ الباقي عبر خادم الشبكة الداخلية
+        net, // «محادثات نت» عبر Firebase، والمحادثات الداخلية عبر خادم المؤسسة
       });
       close();
       if (!g) location.hash = `#/chats?room=${encodeURIComponent(saved.id)}`;
@@ -486,7 +488,8 @@ function openEditor(root, g = null) {
 }
 
 // المحادثات بثلاثة أقسام: المحادثات (التي ينشئها الأعضاء)، والأقسام (كروب العامة وكروبات الكرات)، والموظفون (للتواصل المباشر)
-const TABS = [['chats', 'المحادثات'], ['sections', 'الأقسام'], ['people', 'المنتسبين']];
+// «محادثات نت» وحدها عبر الإنترنت؛ المحادثات والأقسام والمنتسبين عبر خادم الشبكة الداخلية
+const TABS = [['chats', 'المحادثات'], ['net', 'محادثات نت'], ['sections', 'الأقسام'], ['people', 'المنتسبين']];
 const SLIDE_MS = 220;
 // اتجاه انزلاق الشاشة الجديدة عند تغيير التبويب (+1 من اليمين، -1 من اليسار، 0 بلا حركة)
 let slideIn = 0;
@@ -532,7 +535,7 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
     const core = '<span class="ring-home__wave" aria-hidden="true"><i></i><i></i><i></i></span><b class="ring-home__ai">AI</b>';
     const manager = s.member.role === 'manager';
     const ringItems = [
-      ['محادثات نت', '#/chats?tab=chats&view=groups', 'groups', true, '0px', '-165px'],
+      ['مجموعات', '#/chats?tab=chats&view=groups', 'groups', true, '0px', '-165px'],
       ['المهام', '#/tasks', 'tasks', true, '157px', '-51px'],
       ['المنتسبين', '#/staff', 'staff', manager, '97px', '134px'],
       ['الإعدادات', '#/settings', 'settings', true, '-97px', '134px'],
@@ -671,9 +674,9 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
       <div id="g-decisions"></div>
       <ul class="g-rooms" id="g-rooms" aria-label="${TABS.find((x) => x[0] === tab)?.[1] || ''}"></ul>
       </div>
-      ${tab === 'chats' ? '<button type="button" class="g-new" id="g-new">مجموعة جديدة</button>' : ''}
+      ${tab === 'chats' || tab === 'net' ? '<button type="button" class="g-new" id="g-new">مجموعة جديدة</button>' : ''}
     </section>`;
-  root.querySelector('#g-new')?.addEventListener('click', () => openEditor(root));
+  root.querySelector('#g-new')?.addEventListener('click', () => openEditor(root, null, tab === 'net' ? 'cloud' : 'lan'));
   // التنقل بين التبويبات: النقر على الكلمة، أو سحب أفقي تتبعه الشاشة بالإصبع ثم تنزلق للتبويب التالي
   const from = TABS.findIndex((x) => x[0] === tab);
   root.querySelector('.chats-words')?.addEventListener('click', (e) => {
@@ -741,11 +744,11 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
   async function openDirect(uid) {
     const me = groupMe();
     const rooms = groupRooms();
-    const found = [...rooms].find(([id, r]) => isChatRoom(id) && r.members.length === 2 && r.members.includes(me.uid) && r.members.includes(uid));
+    const found = [...rooms].find(([id, r]) => isChatRoom(id) && !isNetChat(id) && r.members.length === 2 && r.members.includes(me.uid) && r.members.includes(uid));
     if (found) { location.hash = `#/chats?room=${encodeURIComponent(found[0])}`; return; }
     const name = groupMembers().get(uid)?.name || 'موظف';
     try {
-      const r = await saveChat({ name, members: [uid] });
+      const r = await saveChat({ name, members: [uid], net: 'lan' });
       location.hash = `#/chats?room=${encodeURIComponent(r.id)}`;
     } catch (err) {
       root.querySelector('#g-note').textContent = /permission/i.test(String(err?.code || err?.message))
@@ -793,7 +796,7 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
       statusEl.textContent = (people.length + pending.length) ? `${people.length + pending.length} ${people.length + pending.length === 1 ? 'شخص' : 'أشخاص'}` : '';
       return;
     }
-    const mineRoom = (id) => (tab === 'sections' ? !isChatRoom(id) : isChatRoom(id));
+    const mineRoom = (id) => (tab === 'sections' ? !isChatRoom(id) : tab === 'net' ? isNetChat(id) : isChatRoom(id) && !isNetChat(id));
     const items = tab === 'sections' ? [{ id: GENERAL, name: orgName, color: '#22c55e', kind: 'عامة · الجميع' }] : [];
     for (const [id, r] of rooms) if (mineRoom(id)) items.push({ id, name: r.name, color: r.color, kind: KIND[r.kind] || '' });
     // مجموعات غادرها (أو حُذفت) وما زالت رسائلها عنده
@@ -802,14 +805,14 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
     const t = (it) => last.get(it.id)?.sentAt || 0;
     const top = tab === 'sections' ? [items.shift()].filter(Boolean) : [];
     items.sort((a, b) => (a.past - b.past) || (t(b) - t(a)) || a.name.localeCompare(b.name, 'ar'));
-    const inv = tab === 'chats' ? [...groupInvites()].map(([id, r]) => `<li class="g-invite" data-id="${esc(id)}">
+    const inv = tab === 'chats' || tab === 'net' ? [...groupInvites()].filter(([id]) => isNetChat(id) === (tab === 'net')).map(([id, r]) => `<li class="g-invite" data-id="${esc(id)}">
         <span class="wa-avatar wa-avatar--group" style="background:${esc(r.color)};color:${textOn(r.color)}" aria-hidden="true">${esc(initial(r.name))}</span>
         <span class="g-room__body"><b>${esc(r.name)}</b><small>دعوة من ${esc(members.get(r.owner)?.name || 'عضو')}${r.enrich ? ' · تُثري عقل المؤسسة' : ''}</small></span>
         <button type="button" class="text-btn" data-join="${esc(id)}">انضم</button><button type="button" class="text-btn text-btn--muted" data-decline="${esc(id)}">رفض</button></li>`).join('') : '';
     const qn = normQ(q);
     const shown = [...top, ...items].filter((it) => !qn || normQ(it.name).includes(qn));
     const searching = tab === 'sections' && !!qn;
-    const empty = !shown.length && !inv ? `<li class="wa-day">${searching ? 'لا كرة بهذا الاسم.' : tab === 'chats' ? 'لا مجموعات محادثة بعد. أنشئ واحدة من الزر بالأسفل.' : 'لا كروبات أقسام بعد.'}</li>` : '';
+    const empty = !shown.length && !inv ? `<li class="wa-day">${searching ? 'لا كرة بهذا الاسم.' : tab === 'chats' ? 'لا محادثات داخلية بعد. أنشئ واحدة من الزر بالأسفل.' : tab === 'net' ? 'لا مجموعات في محادثات نت بعد. أنشئ واحدة من الزر بالأسفل.' : 'لا كروبات أقسام بعد.'}</li>` : '';
     const shareBanner = shareReady && !qn ? '<li class="wa-day">صورة جاهزة للإرسال: اختر المحادثة التي ترسلها إليها</li>' : '';
     list.innerHTML = shareBanner + inv + empty + shown.map((it) => {
       const m = last.get(it.id);
@@ -826,9 +829,9 @@ async function mountList(root, s, syncErr, mode, tab = 'chats') {
     if (tab === 'chats' && groupOnline()) {
       // كلمة جانبية بدل عدد المجموعات: «مجموعات» تفتح نافذتها، وفيها «المساعد» للعودة
       // نافذة المجموعات بلا روابط للمساعد: هو خارجها
-      statusEl.innerHTML = groupsView ? '' : '<a class="chats-groups-link" href="#/chats?tab=chats&view=groups">محادثات نت</a>';
+      statusEl.innerHTML = groupsView ? '' : '<a class="chats-groups-link" href="#/chats?tab=chats&view=groups">مجموعات</a>';
     } else {
-      statusEl.textContent = !groupOnline() ? 'بلا إنترنت' : !n ? '' : `${n} ${n === 1 ? 'مجموعة' : n === 2 ? 'مجموعتان' : n <= 10 ? 'مجموعات' : 'مجموعة'}`;
+      statusEl.textContent = !groupOnline() && tab === 'net' ? 'بلا إنترنت' : !n ? '' : `${n} ${n === 1 ? 'مجموعة' : n === 2 ? 'مجموعتان' : n <= 10 ? 'مجموعات' : 'مجموعة'}`;
     }
   }
   list.addEventListener('click', async (e) => {

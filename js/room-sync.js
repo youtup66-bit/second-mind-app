@@ -46,9 +46,7 @@ async function call(method, path, body, ms = QUICK_MS) {
 // المدير ينشر أعضاء كروبات الكرات من هيكله
 export const putServerRooms = (rooms) => call('PUT', '/api/rooms', { rooms: Object.fromEntries(rooms) }, 30000);
 // الكروبات التي أنا عضو فيها (المدير: كلها)
-export async function serverRooms() {
-  return (await call('GET', '/api/rooms')).rooms || {};
-}
+export const serverRooms = () => call('GET', '/api/rooms');
 
 // يرفع رسائل (صغيرة معاً، والملف الكبير وحده). يعيد معرّفات ما استلمه الخادم
 export async function postRoomMessages(msgs, { importOld = false } = {}) {
@@ -84,3 +82,8 @@ export async function pullRoomMessages(since, onRecord) {
 export async function roomImage(id) {
   return (await call('GET', `/api/room-messages/image?id=${encodeURIComponent(id)}`, null, UPLOAD_MS)).image || null;
 }
+
+// المحادثات الداخلية (l_): إنشاء وتعديل وحذف، وانضمام أو مغادرة (كلٌ يغيّر نفسه)
+export const saveServerChat = (chat) => call('POST', '/api/chats', chat);
+export const deleteServerChat = (id) => call('POST', '/api/chats/delete', { id });
+export const selfServerChat = (id, join) => call('POST', '/api/chats/self', { id, join: !!join });

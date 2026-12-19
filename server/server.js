@@ -43,7 +43,9 @@ const MAX_MSG_BODY = 34 * 1024 * 1024; // دفعة واحدة قد تحمل مل
 const ROOMS_FILE = path.join(DATA, 'rooms.json');
 const ROOM_MSGS_FILE = path.join(DATA, 'room-messages.json');
 const ROOM_IMG_DIR = path.join(DATA, 'room-images');
-const ROOM_ID = /^(general|n_[A-Za-z0-9_-]{1,100})$/;
+// general العامة، وn_ كروب كرة، وl_ محادثة داخلية ينشئها عضو (خاصة: لأعضائها فقط، لا يراها المدير ولا المطوّر ولا لوحة الإدارة)
+const ROOM_ID = /^(general|n_[A-Za-z0-9_-]{1,100}|l_[A-Za-z0-9_-]{1,100})$/;
+const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_ROOM_IMAGE = 36 * 1000 * 1000; // أكبر ملف يرسله التطبيق (نحو 25 ميجابايت بعد الترميز)
 const MAX_ROOM_BODY = 40 * 1024 * 1024;
 const MAX_ROOMS = 2000;
@@ -200,8 +202,9 @@ function applyMsgDel(state, raw) {
 // ---- كروبات الأقسام ----
 function readRooms() {
   const r = readJson(ROOMS_FILE, null) || {};
-  return { rooms: r.rooms || {}, at: Number(r.at) || 0 };
+  return { rooms: r.rooms || {}, chats: r.chats || {}, at: Number(r.at) || 0 };
 }
+const isPrivateChat = (id) => String(id).startsWith('l_');
 function readRoomMsgs() {
   const m = readJson(ROOM_MSGS_FILE, null) || {};
   return { seq: Number(m.seq) || 0, records: m.records || {} };
@@ -210,6 +213,10 @@ const roomImageFile = (mid) => path.join(ROOM_IMG_DIR, `${mid}.txt`);
 // هل يرى هذا الحساب كروب هذه الكرة؟ المدير كل الكروبات، والعامة لكل حساب مربوط فعّال، والباقي لأعضائه
 function inRoom(who, roomId, roomsState) {
   if (!who.uid) return false;
+  if (isPrivateChat(roomId)) { // المحادثات الخاصة لأعضائها وحدهم، دون استثناء
+    const c = roomsState.chats[roomId];
+    return !!c && Array.isArray(c.members) && c.members.includes(who.uid);
+  }
   if (who.role === 'manager') return true;
   if (who.role === 'developer') return devCan('developer', 'roomContent');
   if (roomId === 'general') return true;
@@ -798,14 +805,14 @@ async function handleApi(req, res, pathname) {
     if (!body.rooms || typeof body.rooms !== 'object') return sendJson(res, 400, { ok: false, error: 'rooms مطلوب' });
     const out = {};
     for (const [id, r] of Object.entries(body.rooms).slice(0, MAX_ROOMS)) {
-      if (!ROOM_ID.test(id) || id === 'general' || !r || typeof r !== 'object') continue;
+      if (!ROOM_ID.test(id) || !id.startsWith('n_') || !r || typeof r !== 'object') continue;
       out[id] = {
         name: String(r.name || '').slice(0, 60), color: /^#[0-9a-fA-F]{6}$/.test(String(r.color)) ? r.color : '#c084fc',
         kind: String(r.kind || 'custom').slice(0, 20),
         members: (Array.isArray(r.members) ? r.members : []).map(String).filter((u) => /^[A-Za-z0-9_-]{1,128}$/.test(u)).slice(0, 500),
       };
     }
-    writeJson(ROOMS_FILE, { rooms: out, at: Date.now() });
+    writeJson(ROOMS_FILE, { ...readRooms(), rooms: out, at: Date.now() });
     return sendJson(res, 200, { ok: true, count: Object.keys(out).length });
   }
   if (pathname === '/api/rooms' && req.method === 'GET') {
@@ -817,7 +824,64 @@ async function handleApi(req, res, pathname) {
     for (const [id, r] of Object.entries(st.rooms)) {
       if (role === 'manager' || role === 'developer' || (r.members || []).includes(who.uid)) rooms[id] = r;
     }
-    return sendJson(res, 200, { ok: true, rooms, at: st.at });
+    // المحادثات الداخلية: ما أنا عضو فيه، وما دُعيت إليه (المطوّر لا يرى المحادثات الخاصة أبداً)
+    const chats = {}, invites = {};
+    if (role !== 'developer' && who.uid) {
+      for (const [id, c] of Object.entries(st.chats)) {
+        if ((c.members || []).includes(who.uid)) chats[id] = c;
+        else if ((c.invited || []).includes(who.uid)) invites[id] = c;
+      }
+    }
+    return sendJson(res, 200, { ok: true, rooms, chats, invites, at: st.at });
+  }
+  // محادثة داخلية: ينشئها أي عضو مربوط ويعدّلها صاحبها؛ الأعضاء والمدعوون حسابات مربوطة فعّالة فقط
+  if (pathname === '/api/chats' && req.method === 'POST') {
+    const role = roleOf(user);
+    if (role === 'developer' || !authUser.uid) return sendJson(res, 403, { ok: false, error: 'غير مسموح' });
+    const body = await readBody(req);
+    const st = readRooms();
+    const linked = new Set(Object.values(users()).filter((r) => r.firebaseUid && !r.disabled && r.role !== 'developer').map((r) => r.firebaseUid));
+    let id = String(body.id || '');
+    const cur = id ? st.chats[id] : null;
+    if (id && !/^l_[A-Za-z0-9_-]{1,100}$/.test(id)) return sendJson(res, 400, { ok: false, error: 'معرّف غير صالح' });
+    if (cur && cur.owner !== authUser.uid) return sendJson(res, 403, { ok: false, error: 'يعدّلها صاحبها فقط' });
+    if (!id) id = `l_${crypto.randomBytes(8).toString('hex')}`;
+    const name = String(body.name || '').trim().slice(0, 60);
+    if (!name) return sendJson(res, 400, { ok: false, error: 'اكتب اسم المجموعة.' });
+    const pick = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map(String))].filter((u) => UID_RE.test(u) && u !== authUser.uid && linked.has(u));
+    const members = [authUser.uid, ...pick(body.members)].slice(0, 200);
+    const invited = pick(body.invited).filter((u) => !members.includes(u)).slice(0, 50);
+    st.chats[id] = {
+      name, color: /^#[0-9a-fA-F]{6}$/.test(String(body.color)) ? body.color : '#c084fc', kind: 'chat',
+      owner: authUser.uid, members, invited, enrich: body.enrich === true, at: Date.now(),
+    };
+    writeJson(ROOMS_FILE, st);
+    return sendJson(res, 200, { ok: true, id, chat: st.chats[id] });
+  }
+  if (pathname === '/api/chats/delete' && req.method === 'POST') {
+    const body = await readBody(req);
+    const st = readRooms();
+    const c = st.chats[String(body.id || '')];
+    if (!c) return sendJson(res, 404, { ok: false, error: 'حُذفت هذه المجموعة.' });
+    if (c.owner !== authUser.uid) return sendJson(res, 403, { ok: false, error: 'يحذفها صاحبها فقط' });
+    delete st.chats[String(body.id)];
+    writeJson(ROOMS_FILE, st);
+    return sendJson(res, 200, { ok: true });
+  }
+  // الانضمام أو الرفض أو المغادرة: كلٌ يغيّر نفسه فقط
+  if (pathname === '/api/chats/self' && req.method === 'POST') {
+    const body = await readBody(req);
+    const st = readRooms();
+    const c = st.chats[String(body.id || '')];
+    if (!c || !authUser.uid) return sendJson(res, 404, { ok: false, error: 'حُذفت هذه المجموعة.' });
+    const join = body.join === true;
+    if (join && !(c.invited || []).includes(authUser.uid) && !(c.members || []).includes(authUser.uid)) return sendJson(res, 403, { ok: false, error: 'لم تُدعَ إلى هذه المجموعة' });
+    c.members = (c.members || []).filter((u) => u !== authUser.uid);
+    if (join) c.members.push(authUser.uid);
+    c.invited = (c.invited || []).filter((u) => u !== authUser.uid);
+    c.at = Date.now();
+    writeJson(ROOMS_FILE, st);
+    return sendJson(res, 200, { ok: true });
   }
   // رسائل كروبات الأقسام: يرسلها العضو (باسمه هو)، والمدير وحده يرفع أرشيفه القديم بأسماء مرسليه الأصليين
   if (pathname === '/api/room-messages' && req.method === 'POST') {

@@ -6,7 +6,7 @@
 // و«محادثات نت» (مجموعات c_) والمهام تبقى عبر Firebase. ما يصل من أجهزة بنسخة أقدم عبر Firebase يُستلم كما كان.
 import { api, session } from './cloud.js';
 import { putGroupMessage, putGroupMessageLocal, getGroupMessage, getGroupMessages, getSetting, setSetting, setGroupAccount } from './storage.js';
-import { serverRooms, putServerRooms, postRoomMessages, pullRoomMessages, roomImage } from './room-sync.js';
+import { serverRooms, putServerRooms, postRoomMessages, pullRoomMessages, roomImage, saveServerChat, deleteServerChat, selfServerChat } from './room-sync.js';
 
 export const groupEvents = new EventTarget(); // message {msg} · update {msg} · members · rooms · status · seen
 const emit = (type, detail) => groupEvents.dispatchEvent(new CustomEvent(type, { detail }));
@@ -48,10 +48,14 @@ function rememberNames(map) {
 export const roomNameOf = (id) => rooms.get(id)?.name || knownNames[id] || '';
 export const groupInvites = () => invites;
 export const roomOf = (m) => m?.room || GENERAL;
-export const isChatRoom = (id) => String(id || '').startsWith('c_');
-// كروبات الأقسام تمر عبر خادم المؤسسة، والمحادثات الخاصة عبر الإنترنت
-export const viaLan = (id) => !isChatRoom(id);
+// مجموعات المحادثة: c_ «محادثات نت» عبر Firebase، وl_ محادثات داخلية عبر خادم المؤسسة
+export const isNetChat = (id) => String(id || '').startsWith('c_');
+export const isChatRoom = (id) => isNetChat(id) || String(id || '').startsWith('l_');
+// كل شيء عبر خادم المؤسسة إلا «محادثات نت»
+export const viaLan = (id) => !isNetChat(id);
 let parts = { mine: new Map(), balls: new Map(), server: new Map() };
+let fsInvites = new Map(), srvInvites = new Map();
+const joinInvites = () => { invites = new Map([...fsInvites, ...srvInvites]); };
 const joinRooms = () => { rooms = new Map([...parts.balls, ...parts.mine, ...parts.server]); rememberNames(rooms); };
 // المدير يضيف أي موظف؛ والموظف من جهاته فقط
 export const myContacts = () => (me?.role === 'manager' ? [...members.keys()].filter((u) => u !== me.uid) : contacts.filter((u) => members.has(u)));
@@ -100,7 +104,8 @@ export async function startGroupSync() {
     unsubs.push(F.onSnapshot(rq('members', 'array-contains', me.uid), merge('mine'), fail));
     if (me.role === 'manager') unsubs.push(F.onSnapshot(rq('kind', 'in', BALL_KINDS), merge('balls'), fail));
     unsubs.push(F.onSnapshot(rq('invited', 'array-contains', me.uid), (snap) => {
-      invites = new Map(snap.docs.map((d) => [d.id, asRoom(d)]));
+      fsInvites = new Map(snap.docs.map((d) => [d.id, asRoom(d)]));
+      joinInvites();
       emit('rooms');
     }, () => {}));
     // الموظف: من يستطيع إضافتهم مباشرة (ينشرها المدير من هيكله)، وفرعه إن كان مسؤولاً
@@ -149,6 +154,7 @@ export function stopGroupSync() {
   me = null;
   rooms = new Map();
   parts = { mine: new Map(), balls: new Map(), server: new Map() };
+  fsInvites = new Map(); srvInvites = new Map(); roomsSig = '';
   clearTimeout(roomTimer);
   invites = new Map();
   contacts = [];
@@ -337,6 +343,11 @@ async function deliverLan(m) {
   }
 }
 
+async function serverRoomsFull() {
+  const r = await serverRooms();
+  return { rooms: r.rooms || {}, chats: r.chats || {}, invites: r.invites || {} };
+}
+
 // يحفظ رسالة وصلت من الخادم كما تُحفظ رسالة الاستلام
 async function onRoomRecord(rec) {
   const cur = await getGroupMessage(rec.id);
@@ -376,16 +387,21 @@ export async function syncRoomsNow() {
   if (!me || roomBusy || me.role === 'developer') return;
   roomBusy = true;
   try {
-    const srv = await serverRooms().catch(() => null);
-    if (!srv || !me) return; // الخادم غير متاح الآن
-    parts.server = new Map(Object.entries(srv).map(([id, r]) => [id, {
-      name: r.name, color: r.color || '#c084fc', members: r.members || [], invited: [], kind: r.kind || 'custom', owner: null, enrich: false,
-    }]));
+    const got = await serverRoomsFull().catch(() => null);
+    if (!got || !me) return; // الخادم غير متاح الآن
+    const asSrv = (r) => ({
+      name: r.name, color: r.color || '#c084fc', members: r.members || [], invited: r.invited || [], kind: r.kind || 'custom',
+      owner: r.owner || null, enrich: r.enrich === true,
+    });
+    parts.server = new Map([...Object.entries(got.rooms), ...Object.entries(got.chats)].map(([id, r]) => [id, asSrv(r)]));
+    srvInvites = new Map(Object.entries(got.invites).map(([id, r]) => [id, asSrv(r)]));
     joinRooms();
+    joinInvites();
     resolveRooms();
-    const ids = Object.keys(srv).sort().join(',');
-    const sig = `${me.uid}|${ids}`;
-    if (sig !== roomsSig) { roomsSig = sig; emit('rooms'); }
+    const ids = [...Object.keys(got.rooms), ...Object.keys(got.chats)].sort().join(',') + '|' + Object.keys(got.invites).sort().join(',')
+      + '|' + [...Object.values(got.chats)].map((c) => `${c.name}:${(c.members || []).length}`).join(',');
+    if (ids !== roomsSig) { roomsSig = ids; emit('rooms'); }
+    const sig = `${me.uid}|${[...Object.keys(got.rooms), ...Object.keys(got.chats)].sort().join(',')}`;
     // تغيّرت كروباتي (أُضفت إلى كروب مثلاً): نسحب من البداية ليصلني أرشيفها، والمكرر يُتجاهل
     let since = Number(await getSetting('roomSeq', 0)) || 0;
     if ((await getSetting('roomSig', '')) !== sig) since = 0;
@@ -402,7 +418,7 @@ export async function syncRoomsNow() {
 }
 // المدير، مرة واحدة: يرفع أرشيف كروبات الأقسام القديم (الذي مرّ عبر Firebase) إلى الخادم، فيصل من يُضاف لاحقاً
 async function importOldRooms() {
-  const old = (await getGroupMessages()).filter((m) => viaLan(roomOf(m)) && !m.lan && m.from && m.status !== 'failed' && m.status !== 'queued');
+  const old = (await getGroupMessages()).filter((m) => viaLan(roomOf(m)) && !isChatRoom(roomOf(m)) && !m.lan && m.from && m.status !== 'failed' && m.status !== 'queued');
   if (old.length) await postRoomMessages(old.map(toWire), { importOld: true });
   await setSetting('roomsImportedAt', Date.now());
 }
@@ -625,6 +641,7 @@ export async function saveChat({ id, name, color, members: who = [], invited = [
   if (!me) throw new Error('لم تدخل إلى المؤسسة بعد.');
   name = String(name || '').trim().slice(0, 60);
   if (!name) throw new Error('اكتب اسم المجموعة.');
+  if (net === 'lan' || String(id || '').startsWith('l_')) return saveLanChat({ id, name, color, who, invited, enrich });
   const { db, F } = await api();
   id ||= `c_${Math.random().toString(36).slice(2, 12).replace(/[^a-z0-9]/g, '').padEnd(8, '0')}`;
   const ok = new Set(myContacts());
@@ -639,12 +656,28 @@ export async function saveChat({ id, name, color, members: who = [], invited = [
   emit('rooms');
   return { id, ...data };
 }
+// محادثة داخلية على خادم المؤسسة (مثل «محادثات نت» لكن عبر الشبكة الداخلية)
+async function saveLanChat({ id, name, color, who, invited, enrich }) {
+  const ok = new Set(myContacts());
+  const was = new Set(rooms.get(id)?.members || []);
+  const direct = [...new Set(who)].filter((u) => u !== me.uid && (ok.has(u) || was.has(u)));
+  const inv = [...new Set([...invited, ...who.filter((u) => u !== me.uid && !direct.includes(u))])].filter((u) => !direct.includes(u)).slice(0, 50);
+  const r = await saveServerChat({ ...(id ? { id } : {}), name, color: color || '#c084fc', members: direct, invited: inv, enrich: !!enrich });
+  const data = { name: r.chat.name, color: r.chat.color, members: r.chat.members, invited: r.chat.invited, kind: 'chat', owner: r.chat.owner, enrich: r.chat.enrich };
+  parts.server.set(r.id, data);
+  joinRooms();
+  emit('rooms');
+  roomLoop(500);
+  return { id: r.id, ...data };
+}
 export async function deleteChat(id) {
+  if (String(id).startsWith('l_')) { await deleteServerChat(id); parts.server.delete(id); joinRooms(); emit('rooms'); return; }
   const { db, F } = await api();
   await F.deleteDoc(F.doc(db, 'rooms', id));
 }
 // الانضمام أو الرفض أو المغادرة: كلٌ يغيّر نفسه فقط
 async function selfChange(id, join) {
+  if (String(id).startsWith('l_')) { await selfServerChat(id, join); roomLoop(200); return; }
   const { db, F } = await api();
   const ref = F.doc(db, 'rooms', id);
   const d = await F.getDoc(ref);
