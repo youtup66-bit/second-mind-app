@@ -1,0 +1,24 @@
+# فحص الكود عند كل رفع (مجاني على GitHub Actions)
+# يتطلب نسخ tools/code-check/check.mjs و tools/code-check/eslint.config.mjs إلى المشروع.
+name: Code Check
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: تثبيت ESLint خارج المشروع
+        run: |
+          mkdir -p "$RUNNER_TEMP/lint" && cd "$RUNNER_TEMP/lint"
+          npm init -y >/dev/null && npm i -D eslint@9 globals@15 --no-audit --no-fund
+      - name: الفحص (صياغة، استيرادات، مراجع، أسرار، ESLint، اختبارات)
+        env:
+          LINT_HOME: ${{ runner.temp }}/lint
+        run: node tools/code-check/check.mjs . --tests
