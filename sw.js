@@ -3,7 +3,7 @@
 // الخطوط: المخزّن أولاً. طلبات Gemini لا تمر عبر المخزّن أبداً.
 // نسخة التجربة (‎/dev/‎) لها مخازنها، فلا تمس النسخة الحقيقية
 const PREFIX = /\/dev\/$/.test(new URL(self.registration.scope).pathname) ? 'second-mind-dev' : 'second-mind';
-const VERSION = 293;
+const VERSION = 294;
 const CACHE = `${PREFIX}-v${VERSION}`;
 const ASSETS = [
   './',
@@ -43,7 +43,7 @@ const ASSETS = [
   './js/backup-sync.js',
   './js/outbox.js',
   './js/share-inbox.js', './js/ai-check.js', './js/screens/group.js', './js/screens/chats.js', './js/orb-float.js', './js/org-accounts.js', './js/org-branches.js', './js/screens/branch.js', './js/account-card.js', './js/pw-hint.js', './js/screens/tasks.js', './js/tasks.js', './js/topbar-back.js', './js/org-mind.js',
-  './js/screens/structure.js',
+  './js/screens/structure.js', './js/screens/dev.js',
   './js/screens/points.js',
   './js/points.js',
   './js/org-structure.js',

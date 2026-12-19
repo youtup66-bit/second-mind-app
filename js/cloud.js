@@ -47,7 +47,7 @@ async function lanSession() {
   await setSetting('lanUser', me.user);
   const s = {
     user: { id: stableId, username: me.user },
-    member: { user_id: stableId, role: me.role === 'manager' ? 'manager' : 'employee', display_name: me.name || me.user, title: me.role, node: me.node || '' },
+    member: { user_id: stableId, role: me.role === 'manager' ? 'manager' : me.role === 'developer' ? 'developer' : 'employee', display_name: me.name || me.user, title: me.role, node: me.node || '' },
     org: { name: await getSetting('lanOrgName', 'المؤسسة') },
   };
   await setSettingsAccount(stableId, s.member.role);

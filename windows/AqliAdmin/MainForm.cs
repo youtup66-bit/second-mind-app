@@ -551,6 +551,7 @@ namespace AqliAdmin
                     case "head": return "رئيس";
                     case "assistant": return "معاون";
                     case "member": return "منتسب";
+                    case "developer": return "مطوّر";
                     default: return "حساب";
                 }
             }
@@ -3267,7 +3268,7 @@ namespace AqliAdmin
             _accountName = new TextBox { Dock = DockStyle.Fill };
             _accountNode = new TextBox { Dock = DockStyle.Fill };
             _accountRole = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-            _accountRole.Items.AddRange(new object[] { "manager", "head", "assistant", "member" });
+            _accountRole.Items.AddRange(new object[] { "manager", "head", "assistant", "member", "developer" });
             _accountRole.SelectedIndex = 3;
             AddField(editor, "اسم المستخدم", _accountUsername, 0, 0);
             AddField(editor, "الاسم الظاهر", _accountName, 1, 0);

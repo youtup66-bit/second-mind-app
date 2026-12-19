@@ -138,7 +138,8 @@ async function call(method, path, body) {
       locked: 'توقفت المحاولات مؤقتاً. انتظر خمس دقائق ثم حاول مجدداً.',
       account_disabled: 'عُطّل هذا الحساب على خادم المؤسسة. راجع المدير.',
     };
-    throw new Error(messages[data.error] || 'تعذّر الاتصال بخادم المؤسسة أو أن الحساب غير مرتبط.');
+    // الرفض بسبب الصلاحيات (403) يحمل سببه بالعربية من الخادم
+    throw new Error(messages[data.error] || (res.status === 403 && data.error) || 'تعذّر الاتصال بخادم المؤسسة أو أن الحساب غير مرتبط.');
   }
   return data;
 }
@@ -211,6 +212,11 @@ export async function lanSaveTasks(tasks) {
 // تفعيل الحساب وإيقافه من الكرات (A111، للمدير): who = { uid } أو { username }
 export async function lanSetDisabled(who, disabled) { return call('POST', '/api/accounts/disable', { ...who, disabled: !!disabled }); }
 export async function lanMembers() { return (await call('GET', '/api/members')).members || []; }
+// ما يراه المطوّر (A113): يقرؤه المدير والمطوّر، ويكتبه المدير فقط
+export const lanDevPerms = () => call('GET', '/api/dev-perms');
+export const lanSetDevPerms = (mode, items) => call('PUT', '/api/dev-perms', { mode, items });
+export const lanPoints = () => call('GET', '/api/points');
+export const lanStructure = async () => (await call('GET', '/api/structure')).structure || null;
 export async function lanActivate(username, code) {
   return lanLinkFirebase(username, code);
 }

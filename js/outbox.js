@@ -13,6 +13,7 @@ export async function pending() {
 
 // يُضيف عملية إلى الصندوق (لا تُرسل فوراً إن لم تكن الشبكة الداخلية مفعّلة)
 export async function enqueue(kind, data) {
+  if ((await getSetting('orgRole', null)) === 'developer') return; // حساب المطوّر للقراءة فقط
   const list = await pending();
   list.push({ id: uid(), kind, data, at: Date.now() });
   await setSetting(KEY, list.slice(-500));

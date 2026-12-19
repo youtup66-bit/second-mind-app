@@ -62,7 +62,21 @@ const adminSessions = new Map(); // token -> exp
 const VERSION = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/const VERSION = (\d+)/)?.[1] || '0';
 const MAX_BODY = 1024 * 1024; // 1MB
 const MAX_TASKS = 500;
-const ROLES = ['manager', 'head', 'assistant', 'member']; // مدير، مسؤول، معاون، موظف
+const ROLES = ['manager', 'head', 'assistant', 'member', 'developer']; // مدير، مسؤول، معاون، موظف، مطوّر (A113)
+// ما يراه المطوّر (A113): يقرره المدير «كامل» أو «مخصص» بنداً بنداً، والخادم يفرضه.
+// المحادثات الخاصة (الثنائية) لا تظهر للمطوّر أبداً، حتى مع الصلاحيات الكاملة.
+const DEV_PERMS_FILE = path.join(DATA, 'dev-perms.json');
+const DEV_ITEMS = ['structure', 'members', 'rooms', 'roomContent', 'points', 'reports', 'tasks'];
+const DEV_DEFAULT = { mode: 'custom', items: { structure: true, members: true, rooms: true, roomContent: false, points: false, reports: false, tasks: false } };
+function devPerms() {
+  const p = readJson(DEV_PERMS_FILE, null);
+  if (!p || (p.mode !== 'full' && p.mode !== 'custom')) return { ...DEV_DEFAULT, items: { ...DEV_DEFAULT.items } };
+  const items = {};
+  for (const k of DEV_ITEMS) items[k] = !!(p.items || {})[k];
+  return { mode: p.mode, items, at: p.at || 0 };
+}
+// هل يُسمح لهذا الحساب بهذا البند؟ غير المطوّر تحكمه قواعد كل مسار كما هي
+const devCan = (role, item) => role !== 'developer' || devPerms().mode === 'full' || !!devPerms().items[item];
 const STRUCTURE_TYPES = new Set(['dept', 'division', 'unit', 'section', 'custom', 'personnel', 'employee']);
 const roleOf = (name) => (users()[name] || {}).role || 'member';
 const SESSION_MS = 30 * 24 * 3600 * 1000; // 30 يوماً
@@ -580,6 +594,7 @@ async function handleApi(req, res, pathname) {
 
   // الهيكل (الكرات والأعضاء وأماكنهم): يقرأه كل حساب مسجّل، ويكتبه المدير فقط
   if (pathname === '/api/structure' && req.method === 'GET') {
+    if (!devCan(roleOf(user), 'structure')) return sendJson(res, 403, { ok: false, error: 'لم يسمح المدير للمطوّر برؤية الهيكل' });
     let data = null;
     try { data = JSON.parse(fs.readFileSync(STRUCTURE_FILE, 'utf8')); } catch { /* لا هيكل بعد */ }
     return sendJson(res, 200, { ok: true, structure: data });
@@ -598,6 +613,7 @@ async function handleApi(req, res, pathname) {
 
   // صندوق المزامنة: كل عملية بمعرّف فريد، تُطبَّق مرة واحدة فقط، ويؤكد الخادم استلامها
   if (pathname === '/api/sync' && req.method === 'POST') {
+    if (roleOf(user) === 'developer') return sendJson(res, 403, { ok: false, error: 'حساب المطوّر للقراءة فقط' });
     const body = await readBody(req, MAX_SYNC);
     const ops = Array.isArray(body.ops) ? body.ops.slice(0, 200) : [];
     const applied = readJson(APPLIED_FILE, []);
@@ -635,15 +651,33 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true, acked });
   }
 
+  // ما يراه المطوّر (A113)
+  if (pathname === '/api/dev-perms' && req.method === 'GET') {
+    const r = roleOf(user);
+    if (r !== 'manager' && r !== 'developer') return sendJson(res, 403, { ok: false, error: 'للمدير والمطوّر فقط' });
+    return sendJson(res, 200, { ok: true, ...devPerms(), privateChats: false });
+  }
+  if (pathname === '/api/dev-perms' && req.method === 'PUT') {
+    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'صلاحيات المطوّر يقررها المدير فقط' });
+    const body = await readBody(req);
+    if (body.mode !== 'full' && body.mode !== 'custom') return sendJson(res, 400, { ok: false, error: 'الوضع يجب أن يكون full أو custom' });
+    const items = {};
+    for (const k of DEV_ITEMS) items[k] = !!(body.items || {})[k];
+    writeJson(DEV_PERMS_FILE, { mode: body.mode, items, at: Date.now(), by: authUser.uid || user });
+    return sendJson(res, 200, { ok: true, ...devPerms() });
+  }
+
   // النقاط والأعمال (A112): للمدير فقط، فهي مخفية عن الموظفين
   if (pathname === '/api/points' && req.method === 'GET') {
-    if (roleOf(user) !== 'manager') return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
+    const r = roleOf(user);
+    if (r !== 'manager' && !(r === 'developer' && devCan(r, 'points'))) return sendJson(res, 403, { ok: false, error: 'للمدير فقط' });
     const p = readPoints();
     return sendJson(res, 200, { ok: true, imported: p.imported, savedAt: p.savedAt, records: Object.values(p.records), deleted: p.deleted, meta: p.meta, metaAt: p.metaAt });
   }
 
   // الأعضاء: من لهم حسابات على الخادم وأدوارهم ومكانهم
   if (pathname === '/api/members' && req.method === 'GET') {
+    if (!devCan(roleOf(user), 'members')) return sendJson(res, 403, { ok: false, error: 'لم يسمح المدير للمطوّر برؤية المنتسبين' });
     const all = users();
     // المدير يرى كل الحسابات وحالتها (ليفعّلها أو يوقفها من الكرات)؛ غيره يرى الفعّالة فقط
     if (roleOf(user) === 'manager') {
@@ -652,9 +686,10 @@ async function handleApi(req, res, pathname) {
         linked: !!r.firebaseUid, disabled: !!r.disabled, locked: !!r.linkLocked,
       })) });
     }
+    const withUid = roleOf(user) === 'developer'; // المطوّر يربط أسماء الهيكل بالحسابات
     return sendJson(res, 200, { ok: true, members: Object.entries(all)
       .filter(([, r]) => (r.hash || r.firebaseUid) && !r.disabled)
-      .map(([u, r]) => ({ username: u, name: r.name || u, role: r.role || 'member', node: r.node || '' })) });
+      .map(([u, r]) => ({ username: u, name: r.name || u, role: r.role || 'member', node: r.node || '', ...(withUid ? { uid: r.firebaseUid || '' } : {}) })) });
   }
 
   // تفعيل الحساب وإيقافه من الكرات (A111): للمدير فقط، ولا يُوقف حساب مدير. الإيقاف يُلغي جلساته فوراً.
@@ -683,6 +718,7 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true, tasks: all[authUser.uid || user] || all[user] || [] });
   }
   if (pathname === '/api/tasks' && req.method === 'PUT') {
+    if (roleOf(user) === 'developer') return sendJson(res, 403, { ok: false, error: 'حساب المطوّر للقراءة فقط' });
     const body = await readBody(req);
     if (!Array.isArray(body.tasks)) return sendJson(res, 400, { ok: false, error: 'tasks must be an array' });
     const all = allTasks();

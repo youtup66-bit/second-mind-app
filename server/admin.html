@@ -174,7 +174,7 @@ async function loadStatus() {
     row('مجلد البيانات', s.dataDir, true);
 }
 
-const ROLES = { manager: 'مدير', head: 'مسؤول', assistant: 'معاون', member: 'منتسب' };
+const ROLES = { manager: 'مدير', head: 'مسؤول', assistant: 'معاون', member: 'منتسب', developer: 'مطوّر' };
 const TYPES = { dept: ['القسم', '#ffffff'], division: ['شعبة', '#5aa7ff'], unit: ['وحدة', '#ff9a3d'], section: ['قسم وحدة', '#ffd23f'], custom: ['كرة مخصصة', '#c084fc'], personnel: ['الذاتية', '#e2e8f0'], employee: ['كرة موظف', '#3ddc84'] };
 let structure = null, usersList = [];
 const say = (el, text, ok = false) => { el.textContent = text; el.className = 'status ' + (ok ? 'ok' : 'err'); };

@@ -446,14 +446,15 @@ async function renderLogin(root, err, firebaseAvailable = true) {
 // ---- مسجّل الدخول ----
 function renderAccount(root, s) {
   const manager = s.member.role === 'manager';
+  const developer = s.member.role === 'developer'; // A113: للقراءة فقط
   root.innerHTML = `
     <div class="org">
       <div class="org-hero">
-        <div class="org-hero__icon" aria-hidden="true">${manager ? '👑' : '👤'}</div>
+        <div class="org-hero__icon" aria-hidden="true">${manager ? '👑' : developer ? '🧭' : '👤'}</div>
         <h2>${esc(s.member.display_name)}</h2>
-        <p class="muted">${manager ? 'مدير' : 'موظف'} في <b>${esc(s.org?.name)}</b> · <span dir="ltr">@${esc(s.member.username)}</span></p>
+        <p class="muted">${manager ? 'مدير' : developer ? 'مطوّر (للقراءة فقط)' : 'موظف'} في <b>${esc(s.org?.name)}</b> · <span dir="ltr">@${esc(s.member.username)}</span></p>
       </div>
-      <a class="btn org-wide" href="#/group">💬 مجموعة المؤسسة</a>
+      <a class="btn org-wide" href="${developer ? '#/chats' : '#/group'}">${developer ? '🧭 نظرة المطوّر' : '💬 مجموعة المؤسسة'}</a>
       ${manager ? `<a class="btn btn--ghost org-wide" href="#/staff">المنتسبين</a>${rulesBox('عند كل تحديث للتطبيق يذكر قواعد جديدة: ')}` : ''}
       <button type="button" class="btn btn--ghost org-wide" id="logout">تسجيل الخروج</button>
     </div>`;

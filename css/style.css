@@ -1508,3 +1508,19 @@ body.on-group .tasks .wa-head { padding-top: calc(env(safe-area-inset-top) + 8px
 .topbar__back { background: none; border: 0; color: var(--text); padding: 6px; margin-inline-start: -6px; border-radius: 10px; cursor: pointer; display: grid; place-items: center; }
 .topbar__back:active { background: var(--surface-2); }
 .set-back { display: block; margin: 14px auto 0; min-width: 140px; }
+
+/* نظرة المطوّر (A113) */
+.dev-view h2 { margin-top: 0; }
+.dev-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.dev-chip { font-size: .78rem; padding: 4px 10px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.dev-chip.is-on { color: var(--text); background: color-mix(in srgb, var(--accent) 22%, var(--surface-2)); }
+.dev-note { font-size: .85rem; }
+.dev-tree, .dev-tree ul { list-style: none; margin: 0; padding-inline-start: 16px; }
+.dev-tree { padding-inline-start: 0; }
+.dev-tree li { margin: 6px 0; }
+.dev-node::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); margin-inline-end: 6px; vertical-align: middle; }
+.dev-person { color: var(--muted); font-size: .9rem; }
+.dev-person::before { content: '• '; color: #3ddc84; }
+.dev-list { list-style: none; margin: 0; padding: 0; }
+.dev-list li { padding: 8px 0; border-bottom: 1px solid var(--surface-2); }
+.dev-room { background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; padding: 0; text-align: start; width: 100%; }

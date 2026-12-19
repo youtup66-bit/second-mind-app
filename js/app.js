@@ -12,6 +12,7 @@ import * as tasks from './screens/tasks.js';
 import * as structure from './screens/structure.js';
 import * as points from './screens/points.js';
 import * as reports from './screens/reports.js';
+import * as dev from './screens/dev.js';
 import { checkReminders } from './org-insights.js';
 import { scanSoon } from './points.js';
 import { enrichSoon } from './org-mind.js';
@@ -23,7 +24,7 @@ import { applyPalette } from './appearance.js';
 import { IS_DEV, IS_BUNDLED } from './env.js';
 import { loadCategories } from './categories.js';
 
-const routes = { home, mind, folder, settings, org, join: org, staff, group, chats, branch, tasks, structure, points, reports };
+const routes = { home, mind, folder, settings, org, join: org, staff, group, chats, branch, tasks, structure, points, reports, dev };
 const app = document.getElementById('app');
 const titleEl = document.getElementById('screen-title');
 
@@ -32,6 +33,8 @@ let navId = 0;
 
 // الموظف: منشورات الأعمال والإعدادات فقط (لا عقل ولا مساعد ولا ذكاء)
 const EMPLOYEE_ROUTES = new Set(['group', 'chats', 'branch', 'tasks', 'settings', 'org', 'join']);
+// المطوّر (A113): نظرة للقراءة فقط بما يسمح به المدير؛ «المحادثات» عنده هي شاشة النظرة (زر الرجوع في الهاتف يعتبرها الرئيسية)
+const DEVELOPER_ROUTES = new Set(['chats', 'dev', 'settings', 'org', 'join']);
 // ما يفتحه المسؤول بحسب خيارات إظهاره (يقررها رئيس القسم)
 const officialAllows = (name) => {
   const p = groupBranch()?.perms || {};
@@ -64,7 +67,7 @@ async function navigate() {
   if (myNav !== navId) return;
   const hasExplicitRoute = Boolean(location.hash);
   // رئيس القسم يبدأ من المحادثات (المساعد كرة فيها)، والموظف من الأعمال
-  let name = location.hash.replace(/^#\//, '').split('?')[0] || (role === 'employee' ? 'chats' : role === 'manager' ? 'chats' : 'org');
+  let name = location.hash.replace(/^#\//, '').split('?')[0] || (role === 'employee' || role === 'manager' || role === 'developer' ? 'chats' : 'org');
   // جلسة Firebase المحفوظة: يفتح التطبيق على الكرة الرئيسية دون إجبار المستخدم على شاشة ربط الخادم.
   if (!hasExplicitRoute && name === 'org' && await getSetting('firebaseBootstrap', false)) name = 'chats';
   // «الأعمال» صارت جزءاً من المحادثات: الروابط القديمة تُحوَّل إليها مع المجموعة المفتوحة
@@ -81,6 +84,10 @@ async function navigate() {
   if (role === 'employee' && !EMPLOYEE_ROUTES.has(name) && !officialAllows(name)) {
     name = 'chats';
     history.replaceState(null, '', '#/chats');
+  }
+  if (role === 'developer') {
+    if (!DEVELOPER_ROUTES.has(name)) history.replaceState(null, '', '#/chats');
+    if (!DEVELOPER_ROUTES.has(name) || name === 'chats') name = 'dev';
   }
   // الإعدادات لا تُفتح قبل التسجيل بالمؤسسة: تُفتح شاشة الدخول بدلاً منها
   if (name === 'settings' && !role && !(await getSetting('firebaseBootstrap', false))) {
@@ -108,7 +115,7 @@ async function navigate() {
   document.title = `${screen.title} · عقلي الثاني`;
 
   document.querySelectorAll('.tabbar__item').forEach((a) => {
-    const tabOf = { join: 'org', structure: 'mind', branch: 'mind', folder: 'mind', group: 'chats', points: 'staff', reports: 'staff', ...(role ? { home: 'chats' } : {}) };
+    const tabOf = { dev: role === 'developer' ? 'dev' : 'chats', join: 'org', structure: 'mind', branch: 'mind', folder: 'mind', group: 'chats', points: 'staff', reports: 'staff', ...(role ? { home: 'chats' } : {}) };
     const active = a.dataset.route === (tabOf[name] || (routes[name] ? name : 'home'));
     a.classList.toggle('is-active', active);
     if (active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
@@ -147,13 +154,15 @@ function applyRole(next) {
   if (tab) tab.hidden = role !== 'manager';
   for (const r of ['group', 'chats', 'tasks']) {
     const t = document.querySelector(`.tabbar__item[data-route="${r}"]`);
-    if (t) t.hidden = !role;
+    if (t) t.hidden = !role || role === 'developer';
   }
+  const devTab = document.querySelector('.tabbar__item[data-route="dev"]');
+  if (devTab) devTab.hidden = role !== 'developer';
   // الموظف لا يرى المساعد ولا العقل ولا المجلد؛ ورئيس القسم يجد المساعد كرة في المحادثات
   // المجلد صار كلمة داخل تبويب العقل (لا تبويب خاصاً)
   for (const r of ['home', 'mind']) {
     const t = document.querySelector(`.tabbar__item[data-route="${r}"]`);
-    if (t) t.hidden = role === 'employee' || (r === 'home' && role === 'manager');
+    if (t) t.hidden = role === 'employee' || role === 'developer' || (r === 'home' && role === 'manager');
   }
   syncMindTab();
   document.body.classList.toggle('is-employee', role === 'employee');

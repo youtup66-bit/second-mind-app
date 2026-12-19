@@ -26,6 +26,7 @@ const GROUP_HINTS = {
   'المطوّر': 'المؤسسة التجريبية، والدخول بأي حساب (نسخة التجربة فقط)',
   'المؤسسة': 'الدخول، وحساب المدير، والموظفون',
   'الشبكة': 'الإنترنت أو الشبكة الداخلية، وعنوان الخادم',
+  'ما يراه المطوّر': 'صلاحيات كاملة أو مخصصة لحساب المطوّر',
   'المظهر': 'ألوان التطبيق: أخضر واتساب',
   'تثبيت التطبيق': 'التثبيت، والإصدار، والتحقق من التحديثات',
   'صوت الردود': 'نوع الصوت وطبقته وسرعته',
@@ -147,6 +148,11 @@ export async function mount(root) {
       <h2>المؤسسة</h2>
       <p class="muted">حساب للمدير والموظفين، ومحادثة مشتركة ونقاط وتقارير. ملاحظاتك الشخصية تبقى على جهازك.</p>
       <div class="row"><a class="btn" href="#/org" id="org-open">الدخول إلى المؤسسة</a></div>
+    </section>
+
+    <section class="card" id="devperms" hidden>
+      <h2>ما يراه المطوّر</h2>
+      <div id="devperms-body"><p class="muted">لحظة…</p></div>
     </section>
 
     <section class="card" id="network">
@@ -398,6 +404,11 @@ export async function mount(root) {
     </section>
   `;
   // الموظف: لا مساعد ولا عقل ولا ذكاء؛ نُبقي الحساب والمظهر والتثبيت والخصوصية فقط
+  // المطوّر (A113): الحساب والمظهر والشبكة والتحديث فقط
+  if (await getSetting('orgRole', null) === 'developer') {
+    const keep = new Set(['account', 'org', 'look', 'install', 'privacy', 'dev', 'network', 'app-update']);
+    root.querySelectorAll(':scope > section.card').forEach((sec) => { if (!keep.has(sec.id)) sec.hidden = true; });
+  }
   if (await getSetting('orgRole', null) === 'employee') {
     const keep = new Set(['account', 'org', 'look', 'install', 'privacy', 'dev', 'network']); // dev: أدوات المطوّر في نسخة التجربة
     // المسؤول المسموح له بالمساعد: يضع مفتاحه الخاص (الموظف العادي لا مفتاح على جواله)
@@ -414,6 +425,14 @@ export async function mount(root) {
     const { bindStructureBackup, canShareStructure } = await import('../org-backup.js');
     bindStructureBackup(root);
     if (canShareStructure()) root.querySelector('#sb-share').hidden = false;
+  }
+  // ما يراه المطوّر: للمدير على شبكة المؤسسة (الخادم يحفظه ويفرضه)
+  if (await getSetting('orgRole', null) === 'manager') {
+    const { lanOn } = await import('../lan.js');
+    if (await lanOn().catch(() => false)) {
+      root.querySelector('#devperms').hidden = false;
+      bindDevPerms(root.querySelector('#devperms-body'));
+    }
   }
   const openGroup = groupSettings(root);
   if (IS_DEV) renderDevTools(root.querySelector('#dev-body')).catch((e) => { root.querySelector('#dev-body').textContent = e.message; });
@@ -1233,5 +1252,47 @@ function bindAppUpdate(root) {
       else if (ev.type === 'done') { msg.textContent = `تم التحديث إلى ${ev.version}. يُعاد تحميل التطبيق…`; off(); }
       else if (ev.type === 'error') { msg.className = 'status status--err'; msg.textContent = `تعذّر التحديث: ${ev.message}`; btn.disabled = false; off(); }
     });
+  });
+}
+
+// ما يراه المطوّر (A113): «صلاحيات كاملة» أو «مخصص» بنداً بنداً. المحادثات الخاصة مخفية دائماً.
+const DEV_PERM_ITEMS = [
+  ['structure', 'الهيكل والكرات', 'شجرة الأقسام والشعب والوحدات ومن فيها'],
+  ['members', 'المنتسبون', 'الأسماء والأدوار والأماكن'],
+  ['rooms', 'قائمة المجموعات', 'أسماء المجموعات وعدد أعضائها فقط'],
+  ['roomContent', 'محتوى المجموعات', 'نصوص المنشورات داخل المجموعات'],
+  ['points', 'النقاط والتقييم', 'مجموع نقاط كل منتسب'],
+  ['reports', 'التقارير', 'تقارير المنتسبين'],
+  ['tasks', 'المهام', 'مهام المؤسسة'],
+];
+async function bindDevPerms(box) {
+  const { lanDevPerms, lanSetDevPerms } = await import('../lan.js');
+  let p;
+  try { p = await lanDevPerms(); } catch (e) { box.innerHTML = `<p class="status status--err"></p>`; box.firstChild.textContent = e.message; return; }
+  box.innerHTML = `
+    <p class="muted">حساب المطوّر للقراءة فقط دائماً، ولا يعدّل شيئاً. اختر ما يراه:</p>
+    <label class="look-row"><span>الصلاحيات</span>
+      <select id="dp-mode"><option value="custom">مخصص</option><option value="full">صلاحيات كاملة</option></select></label>
+    <div id="dp-items">${DEV_PERM_ITEMS.map(([k, t, hint]) => `<label class="look-row"><span>${t}<br><small class="muted">${hint}</small></span><input type="checkbox" data-k="${k}"></label>`).join('')}</div>
+    <p class="muted">🔒 المحادثات الخاصة بين شخصين لا تظهر للمطوّر أبداً، حتى مع الصلاحيات الكاملة.</p>
+    <div class="row"><button class="btn" id="dp-save" type="button">حفظ</button></div>
+    <p class="status" id="dp-msg" role="status"></p>`;
+  const mode = box.querySelector('#dp-mode');
+  const boxes = [...box.querySelectorAll('#dp-items input')];
+  const msg = box.querySelector('#dp-msg');
+  const sync = () => { const full = mode.value === 'full'; boxes.forEach((b) => { b.disabled = full; if (full) b.checked = true; }); };
+  const fill = (v) => { mode.value = v.mode; boxes.forEach((b) => { b.checked = !!v.items?.[b.dataset.k]; }); sync(); };
+  fill(p);
+  mode.addEventListener('change', () => { if (mode.value === 'custom') fill({ mode: 'custom', items: p.items }); else sync(); });
+  box.querySelector('#dp-save').addEventListener('click', async () => {
+    const items = Object.fromEntries(boxes.map((b) => [b.dataset.k, b.checked]));
+    msg.className = 'status';
+    msg.textContent = 'أحفظ على خادم المؤسسة…';
+    try {
+      p = await lanSetDevPerms(mode.value, mode.value === 'full' ? p.items : items);
+      fill(p);
+      msg.className = 'status status--ok';
+      msg.textContent = 'حُفظ، ويُطبَّق على حساب المطوّر فوراً ✓';
+    } catch (e) { msg.className = 'status status--err'; msg.textContent = e.message; }
   });
 }
