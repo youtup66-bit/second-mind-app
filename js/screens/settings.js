@@ -1,7 +1,7 @@
 // شاشة الإعدادات: مفتاح Gemini يُحفظ على الجهاز فقط
 import { IS_DEV, IS_BUNDLED } from '../env.js';
 import { addTopbarBack } from '../topbar-back.js';
-import { canUpdateApp, appVersion, startAppUpdate } from '../app-update.js';
+import { canUpdateApp, appVersion, startAppUpdate, silentStatusText } from '../app-update.js';
 import { getSetting, setSetting, deleteSetting, clearAll, clearMessages } from '../storage.js';
 import { lanLogin, lanUser, lanActivate } from '../lan.js';
 import { signOut } from '../cloud.js';
@@ -1220,6 +1220,8 @@ function bindAppUpdate(root) {
   const btn = root.querySelector('#app-update-btn');
   if (!btn) return;
   const msg = root.querySelector('#app-update-msg');
+  const silent = root.querySelector('#app-silent-status');
+  if (silent) silent.textContent = silentStatusText();
   btn.addEventListener('click', () => {
     btn.disabled = true;
     msg.className = 'status';

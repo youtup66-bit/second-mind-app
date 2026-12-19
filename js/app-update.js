@@ -7,7 +7,10 @@ const handlers = new Set();
 if (typeof window !== 'undefined') {
   // التطبيق يرسل تقدم التحديث إلى هذه الدالة
   // أحداث التحديث الضمني (silent) لا تصل إلى شاشة التحديث اليدوي
-  window.__aqliApp = (ev) => { if (!ev?.silent) handlers.forEach((h) => h(ev)); };
+  window.__aqliApp = (ev) => {
+    if (ev?.silent) { if (ev.type !== 'start') noteSilent(ev.type, ev.version, ev.message); return; }
+    handlers.forEach((h) => h(ev));
+  };
 }
 
 export const canUpdateApp = () => IS_BUNDLED && !!window.AqliApp;
@@ -43,18 +46,46 @@ export function startAppUpdate(onEvent) {
 // يفحص بصمت عند فتح التطبيق، وعند العودة إليه بعد ساعة على الأقل من آخر فحص: إن وُجد إصدار أحدث
 // ينزّله التطبيق في الخلفية، ويطبّقه عند الفتح التالي (لا يقاطع المستخدم وهو يكتب أو يتحدث).
 const CHECK_EVERY = 60 * 60 * 1000;
+const LOG_KEY = 'silentUpdateStatus';
+
+// آخر حالة للفحص الضمني، تُعرض في الإعدادات (الأخطاء هنا لا تظهر للمستخدم أثناء العمل)
+function noteSilent(type, version = '', message = '') {
+  try { localStorage.setItem(LOG_KEY, JSON.stringify({ at: Date.now(), type, version: String(version || ''), message: String(message || '') })); } catch { /* لا شيء */ }
+}
+
+export function silentStatusText() {
+  if (!canSilent()) return '';
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(LOG_KEY) || 'null'); } catch { /* لا شيء */ }
+  if (!s) return 'الفحص الضمني: لم يجرِ بعد (يبدأ بعد ثوانٍ من فتح التطبيق مع الإنترنت).';
+  const d = new Date(s.at);
+  const when = d.toLocaleDateString('ar', { day: 'numeric', month: 'numeric' }) + ' ' + d.toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' });
+  const what = {
+    checking: 'يفحص الآن… (إن بقيت هذه الحالة فالتنزيل لم ينتهِ أو انقطع)',
+    uptodate: `لا جديد، الإصدار ${s.version} هو الأحدث`,
+    staged: `جاهز ${s.version}، يُطبَّق عند فتح التطبيق من جديد`,
+    applied: `طُبّق ${s.version} عند هذا الفتح ✓`,
+    error: `خطأ: ${s.message || 'غير معروف'}`,
+  }[s.type] || s.type;
+  return `الفحص الضمني: آخر حالة ${when} — ${what}`;
+}
 let lastCheck = 0;
 const canSilent = () => canUpdateApp() && typeof window.AqliApp.updateSilently === 'function';
 
 function silentCheck() {
   if (!canSilent() || !navigator.onLine || Date.now() - lastCheck < CHECK_EVERY) return;
   lastCheck = Date.now();
-  try { window.AqliApp.updateSilently(); } catch { /* يُعاد الفحص لاحقاً */ }
+  noteSilent('checking');
+  try { window.AqliApp.updateSilently(); } catch (err) { noteSilent('error', '', String(err?.message || err)); }
 }
 
 // يعيد رقم الإصدار إن طُبّق تحديث عند هذا الفتح (مرة واحدة)
 export function justUpdated() {
-  try { return canSilent() ? String(window.AqliApp.justUpdated() || '') : ''; } catch { return ''; }
+  try {
+    const v = canSilent() ? String(window.AqliApp.justUpdated() || '') : '';
+    if (v) noteSilent('applied', v);
+    return v;
+  } catch { return ''; }
 }
 
 export function startSilentUpdates() {
